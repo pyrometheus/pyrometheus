@@ -1,4 +1,4 @@
-"""Compressible-EOS consistency layer on top of the flamelet solver.
+r"""Compressible-EOS consistency layer on top of the flamelet solver.
 
 In a compressible LES/RANS code, the filtered density and energy of a
 non-premixed reacting flow are typically tabulated as moments of the
@@ -6,6 +6,22 @@ flamelet state against a presumed mixture-fraction PDF.  This module
 recovers the flamelet boundary parameters ``(pressure, h_ox, h_fu)``
 that make those filtered quantities consistent with a target
 ``(density_sim, energy_sim)`` provided by the host solver.
+
+The mixture-fraction PDF is density-weighted (Favre): the quadrature
+weights ``w`` (PDF * dZ) average specific quantities, so the
+reconstructed specific volume and internal energy are
+
+.. math::
+
+    \hat{v} = \sum w \, R T / p = 1 / \hat{\rho}, \qquad
+    \hat{e} = \sum w \, (h - R T),
+
+The consistency residual is ``R = (rho_hat - density_sim, e_hat -
+energy_sim)`` with the Favre density ``rho_hat = 1 / v_hat``; its
+gradient follows from the adjoint of ``v_hat`` as
+``d rho_hat = -rho_hat**2 d v_hat``.  (A residual in ``v_hat`` has the
+same root, but ``v_hat = <R T> / p`` is hyperbolic in ``p``, which costs
+Gauss--Newton about two extra iterations for a two-fold compression.)
 
 The :class:`CompressibleEOS` class drives the search with either a
 Gauss--Newton update (using density- *and* energy-gradient information
@@ -191,11 +207,12 @@ class CompressibleEOS:
                      viscous_diss: jnp.ndarray,
                      temp_guess: jnp.ndarray,
                      pressure: jnp.float64):
-        """Adjoint gradient of PDF-averaged density and internal energy.
+        """Adjoint gradient of the Favre-averaged density and internal
+        energy.
 
         Solves two adjoint problems sharing the same operator: one
-        whose right-hand side is the density sensitivity
-        :math:`(p / (R T)^2)\\, \\nabla_{\\phi} (R T)`, and one whose
+        whose right-hand side is the specific-volume sensitivity
+        :math:`-(1 / p)\\, \\nabla_{\\phi} (R T)`, and one whose
         right-hand side carries both the direct sensitivity of the
         internal energy to ``h`` and the indirect contribution through
         ``R T``.  The boundary traces of each adjoint state are
@@ -204,14 +221,16 @@ class CompressibleEOS:
         :class:`FlameletEquations`) and integrated over the
         mixture-fraction PDF quadrature weights (the same plain weighted
         sum used for the filtered values in :meth:`evaluate_flamelet`)
-        to produce the final ``(p, h)`` gradients of the filtered
-        density and energy.
+        to produce the ``(p, h)`` gradients of the filtered specific
+        volume ``v_hat = <R T / p>`` and energy ``e_hat = <h - R T>``.
+        The density gradient is ``d rho_hat = -rho_hat**2 d v_hat``, with
+        the Favre density ``rho_hat = 1 / v_hat``.
 
         Returns
         -------
         tuple
             ``((density_gradient, energy_gradient),
-            (adjoint_state_d, adjoint_state_e))``.  Each gradient is a
+            (adjoint_state_v, adjoint_state_e))``.  Each gradient is a
             length-2 array ``(d/dp, d/dh_boundary)`` (with the latter
             applied symmetrically to both boundary enthalpies in the
             outer iteration).
@@ -250,18 +269,19 @@ class CompressibleEOS:
         # rows (see FlameletEquations.rhs), so dR/dp vanishes there.
         ds_dp = ds_dp.at[0].set(0.0).at[-1].set(0.0)
 
-        # Density
-        adj_rhs = (pressure / rt**2) * rt_jacobian.T * mixture_fraction_pdf
-        adjoint_d_as_array, density_gradient_ox, density_gradient_fu = (
+        # Specific volume v = R T / p: adjoint rhs -dv/dphi (Eq. 17), and
+        # the explicit pressure dependence dv/dp = -R T / p^2 (Eq. 15)
+        adj_rhs = -(1.0 / pressure) * rt_jacobian.T * mixture_fraction_pdf
+        adjoint_v_as_array, volume_gradient_ox, volume_gradient_fu = (
             self._solve_adjoint(
                 (adj_op_lower, adj_op_central, adj_op_upper), adj_rhs
             )
         )
-        adjoint_state_d = _array_to_state(adjoint_d_as_array)
-        integrand = (1/rt) * mixture_fraction_pdf + jnp.einsum(
+        adjoint_state_v = _array_to_state(adjoint_v_as_array)
+        integrand = -(rt / pressure**2) * mixture_fraction_pdf + jnp.einsum(
             "ij,ji->i",
             ds_dp,
-            adjoint_d_as_array,
+            adjoint_v_as_array,
         )
 
         # Notes on the following:
@@ -269,13 +289,16 @@ class CompressibleEOS:
         # So it is not included in the quadrature, and has to be
         # divided out _twice_ in the derivative.
         # ``mixture_fraction_pdf`` holds quadrature weights (PDF * dZ),
-        # and the reconstructed density/energy are plain weighted sums
+        # and the reconstructed volume/energy are plain weighted sums
         # (see evaluate_flamelet), so the gradient uses the same sum.
-        density_gradient_p = jnp.sum(integrand)
-        density_gradient = jnp.stack((
-            density_gradient_p,
-            density_gradient_ox + density_gradient_fu
+        volume_gradient_p = jnp.sum(integrand)
+        volume_gradient = jnp.stack((
+            volume_gradient_p,
+            volume_gradient_ox + volume_gradient_fu
         ))
+        # Favre density rho_hat = 1 / v_hat
+        density = 1.0 / jnp.sum((rt / pressure) * mixture_fraction_pdf)
+        density_gradient = -density**2 * volume_gradient
 
         # Internal energy
         adj_rhs = -(
@@ -302,7 +325,7 @@ class CompressibleEOS:
 
         return (
             (density_gradient, energy_gradient),
-            (adjoint_state_d, adjoint_state_e)
+            (adjoint_state_v, adjoint_state_e)
         )
 
     @partial(jax.jit, static_argnums=0)
@@ -330,7 +353,7 @@ class CompressibleEOS:
         Returns
         -------
         tuple
-            ``((density_gradient, energy_gradient), (adjoint_state_d,
+            ``((density_gradient, energy_gradient), (adjoint_state_v,
             adjoint_state_e))``, each batched along its leading axis --
             same shape as :meth:`eos_gradient`'s single-point return.
         """
@@ -349,19 +372,20 @@ class CompressibleEOS:
                           viscous_diss: jnp.ndarray,
                           temp_guess: jnp.ndarray,
                           state_guess: FlameletState):
-        """Solve flamelet to compute ``(rho, e)`` and their gradients.
+        """Solve flamelet to compute ``(rho_hat, e_hat)`` and their gradients.
 
         Used as the inner kernel of the Gauss--Newton update: it
-        produces the simulated density and energy along with their
-        adjoint-based gradients with respect to ``(p, h)``.
+        produces the Favre-averaged density ``1 / <R T / p>`` and energy
+        along with their adjoint-based gradients with respect to
+        ``(p, h)``.
 
         Parameters
         ----------
         params : jnp.ndarray
             Length-3 array ``(pressure, h_ox, h_fu)``.
         mixture_fraction_pdf : jnp.ndarray
-            Presumed mixture-fraction PDF (or PDF * dZ) used as the
-            integration weight.
+            Presumed density-weighted (Favre) mixture-fraction PDF
+            times dZ, used as the quadrature weight.
         diss_rate, viscous_diss, temp_guess
             See :meth:`FlameletEquations.rhs`.
         state_guess : FlameletState
@@ -398,7 +422,7 @@ class CompressibleEOS:
             print(f"solve time: {(time.time() - t_solve):.4e} s")
 
         t_adj = time.time()
-        (density_gradient, energy_gradient), (adj_d, adj_e) = (
+        (density_gradient, energy_gradient), (adj_v, adj_e) = (
             self.eos_gradient(
                 state,
                 mixture_fraction_pdf,
@@ -408,7 +432,7 @@ class CompressibleEOS:
                 pressure,
             )
         )
-        adj_d.enthalpy.block_until_ready()
+        adj_v.enthalpy.block_until_ready()
         if self.config["verbosity"]:
             print(f"adjoint time: {(time.time() - t_adj):.4e} s")
 
@@ -417,8 +441,8 @@ class CompressibleEOS:
             temp,
             pressure
         )
-        density = jnp.sum(
-            (pressure / rt) * mixture_fraction_pdf
+        density = 1.0 / jnp.sum(
+            (rt / pressure) * mixture_fraction_pdf
         )
         energy = jnp.sum(
             (state.enthalpy - rt) * mixture_fraction_pdf
@@ -443,8 +467,9 @@ class CompressibleEOS:
                              state_guess: FlameletState):
         """Single Gauss--Newton update for ``(pressure, h_boundary)``.
 
-        Uses :meth:`evaluate_flamelet` to gather the
-        density/energy residuals and their 2x2 Jacobian, then solves
+        Uses :meth:`evaluate_flamelet` to gather the residual
+        ``(rho_hat - density_sim, e_hat - energy_sim)`` (Favre
+        ``rho_hat``) and its 2x2 Jacobian, then solves
         the normal equations.  The single boundary-enthalpy update
         is mirrored to both ``h_ox`` and ``h_fu`` to preserve a fixed
         ``h_ox - h_fu``.
@@ -544,7 +569,7 @@ class CompressibleEOS:
             state.enthalpy, state.mass_fractions, temp_guess
         )
 
-        (density_gradient, energy_gradient), (adj_d, adj_e) = (
+        (density_gradient, energy_gradient), (adj_v, adj_e) = (
             self.eos_gradient(
                 state,
                 mixture_fraction_pdf,
@@ -560,8 +585,8 @@ class CompressibleEOS:
             temp,
             pressure
         )
-        density = jnp.sum(
-            (pressure / rt) * mixture_fraction_pdf
+        density = 1.0 / jnp.sum(
+            (rt / pressure) * mixture_fraction_pdf
         )
         energy = jnp.sum(
             (state.enthalpy - rt) * mixture_fraction_pdf
@@ -670,10 +695,10 @@ class CompressibleEOS:
         """Single Picard-style update for ``(pressure, h_boundary)``.
 
         Decouples the two updates: ``pressure`` is updated by the
-        ideal-gas relation ``p = rho / <1/(R T)>`` evaluated under the
-        PDF (consistent with the reconstructed ``rho_hat = p <1/(R T)>``),
-        and the boundary enthalpy is shifted by the internal-energy
-        residual.  By default the update is gradient-free (unit
+        ideal-gas relation ``p = density_sim <R T>`` under the Favre PDF,
+        whose fixed point is ``rho_hat = p / <R T> = density_sim``
+        exactly, and the boundary enthalpy is shifted by the
+        internal-energy residual.  By default the update is gradient-free (unit
         sensitivity, no adjoint solve); with
         ``config["eos"]["picard_gradient"] = True`` the residual is
         scaled by the enthalpy-only adjoint gradient (see
@@ -718,18 +743,16 @@ class CompressibleEOS:
             temp_guess,
             pressure
         )
-        density = jnp.sum(
-            (pressure / rt) * mixture_fraction_pdf
+        density = 1.0 / jnp.sum(
+            (rt / pressure) * mixture_fraction_pdf
         )
         energy = jnp.sum(
             (state.enthalpy - rt) * mixture_fraction_pdf
         )
-        # Ideal-gas p-update consistent with the reconstructed density
-        # rho_hat = p <1/(R T)>: its fixed point is rho_hat = density_sim.
-        # (rho_sim <R T> would converge to the wrong p for non-delta PDFs,
-        # since <R T><1/(R T)> >= 1 with equality only for constant R T.)
-        dp = density_sim / jnp.sum(
-            mixture_fraction_pdf / rt
+        # Ideal-gas p-update under the Favre PDF: p = rho_sim <R T>, i.e.
+        # p_new = p rho_sim / rho_hat, whose fixed point is rho_hat = rho_sim.
+        dp = density_sim * jnp.sum(
+            mixture_fraction_pdf * rt
         ) - pressure
         dh = (energy_sim - energy) / dh_dk
 
@@ -739,8 +762,8 @@ class CompressibleEOS:
             dh  # Assumes fixed \Delta h = h_ox - h_fu
         ])
         residual = jnp.array([
-            density_sim - density,
-            energy_sim - energy
+            density - density_sim,
+            energy - energy_sim
         ])
         return state, temp, update, residual
 
@@ -792,18 +815,16 @@ class CompressibleEOS:
             temp_guess,
             pressure
         )
-        density = jnp.sum(
-            (pressure / rt) * mixture_fraction_pdf
+        density = 1.0 / jnp.sum(
+            (rt / pressure) * mixture_fraction_pdf
         )
         energy = jnp.sum(
             (state.enthalpy - rt) * mixture_fraction_pdf
         )
-        # Ideal-gas p-update consistent with the reconstructed density
-        # rho_hat = p <1/(R T)>: its fixed point is rho_hat = density_sim.
-        # (rho_sim <R T> would converge to the wrong p for non-delta PDFs,
-        # since <R T><1/(R T)> >= 1 with equality only for constant R T.)
-        dp = density_sim / jnp.sum(
-            mixture_fraction_pdf / rt
+        # Ideal-gas p-update under the Favre PDF: p = rho_sim <R T>, i.e.
+        # p_new = p rho_sim / rho_hat, whose fixed point is rho_hat = rho_sim.
+        dp = density_sim * jnp.sum(
+            mixture_fraction_pdf * rt
         ) - pressure
         dh = (energy_sim - energy) / dh_dk
 
@@ -813,8 +834,8 @@ class CompressibleEOS:
             dh  # Assumes fixed \Delta h = h_ox - h_fu
         ])
         residual = jnp.array([
-            density_sim - density,
-            energy_sim - energy
+            density - density_sim,
+            energy - energy_sim
         ])
         return state, temp, update, residual, newton_success
 
@@ -914,8 +935,9 @@ class CompressibleEOS:
         Parameters
         ----------
         density_sim, energy_sim : float
-            Target filtered density and internal energy provided by
-            the host compressible solver.
+            Target filtered (Reynolds-averaged) density and Favre-
+            averaged internal energy provided by the host compressible
+            solver.
         params : jnp.ndarray
             Initial ``(pressure, h_ox, h_fu)``.
         mixture_fraction_pdf, diss_rate, viscous_diss, temp_guess,
@@ -1079,8 +1101,8 @@ class CompressibleEOS:
             entry 0 corresponds to the initial ``params``:
 
             - ``"params"``: ``(maxiter, 3)`` ``(p, h_ox, h_fu)``
-            - ``"density"``, ``"energy"``: reconstructed (PDF-weighted)
-              density and internal energy
+            - ``"density"``, ``"energy"``: reconstructed (Favre) density
+              ``1 / <R T / p>`` and internal energy ``<h - R T>``
             - ``"enthalpy"``, ``"temperature"``: PDF-weighted ``h``, ``T``
         """
         return self._consistency_loop_traceable(
@@ -1136,7 +1158,7 @@ class CompressibleEOS:
             history = {
                 "params": history["params"].at[it].set(params),
                 "density": history["density"].at[it].set(
-                    jnp.sum(params[0] / rt * mixture_fraction_pdf)
+                    1.0 / jnp.sum(rt / params[0] * mixture_fraction_pdf)
                 ),
                 "energy": history["energy"].at[it].set(
                     jnp.sum((state_new.enthalpy - rt) * mixture_fraction_pdf)

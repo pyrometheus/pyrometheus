@@ -344,20 +344,23 @@ def test_eos_gradient_matches_finite_differences(rig, filtered_fd, pdf_name):
         rig["temp_base"], rig["pressure"],
     )
     g_adj = np.array([np.asarray(g_rho), np.asarray(g_e)])  # [qoi, param]
+    # Favre reconstruction: rho_hat = 1 / sum(w / rho), e_hat = sum w e
+    # (manuscript Eqs. 6-7; gradient through the v_hat adjoint, Eqs. 15-21)
     g_fd = np.empty((2, 2))
     for j, key in enumerate(("p", "h")):
         (rho_p, e_p), (rho_m, e_m) = perturbed[key]
-        g_fd[0, j] = w @ (rho_p - rho_m) / (2 * steps[key])
+        g_fd[0, j] = (1.0 / (w @ (1.0 / rho_p)) - 1.0 / (w @ (1.0 / rho_m))
+                      ) / (2 * steps[key])
         g_fd[1, j] = w @ (e_p - e_m) / (2 * steps[key])
     rel = np.linalg.norm(g_adj - g_fd, axis=1) / np.linalg.norm(g_fd, axis=1)
     assert np.all(rel < 1e-6), (pdf_name, rel, g_adj, g_fd)
 
 
-# -- Picard fixed point for a non-delta PDF -------------------------------
-# The Picard pressure update must share its fixed point with the
-# reconstructed density rho_hat = p <1/(R T)>. The former update
-# p <- rho_sim <R T> converged to p * <R T><1/(R T)> > p for a PDF spanning
-# the flame, stalling the residual at a variance-dependent plateau.
+# -- Favre (density-weighted) PDF: target recovery for a non-delta PDF ----
+# The PDF weights are the density-weighted (Favre) PDF, so the reconstructed
+# specific volume is v_hat = <R T / p> and rho_hat = 1 / v_hat; the residual
+# is R = (rho_hat - rho_sim, e_hat - e_sim). The Picard pressure update
+# p <- rho_sim <R T> has the fixed point rho_hat = rho_sim exactly.
 
 @pytest.mark.parametrize(("method", "picard_gradient"), [
     ("picard", False), ("picard", True), ("gauss_newton", False)])
@@ -377,7 +380,8 @@ def test_recovers_target_parameters_broad_pdf(rig, method, picard_gradient):
         diss, zero_visc, rig["temp_base"], *params_t, rig["state_base"],
     )
     y = state_t.mass_fractions
-    density_sim = jnp.sum(w * pyro_gas.get_density(p_t, temp_t, y))
+    # Favre target: 1/rho_bar = sum w / rho (w is the density-weighted PDF)
+    density_sim = 1.0 / jnp.sum(w / pyro_gas.get_density(p_t, temp_t, y))
     energy_sim = jnp.sum(
         w * pyro_gas.get_mixture_internal_energy_mass(temp_t, y)
     )
@@ -393,3 +397,89 @@ def test_recovers_target_parameters_broad_pdf(rig, method, picard_gradient):
         rig["temp_base"], rig["state_base"],
     )
     np.testing.assert_allclose(np.asarray(params), params_t, rtol=1e-6)
+
+
+# -- Favre reconstruction, residual and Picard fixed point ------------------
+
+@pytest.fixture(scope="module")
+def favre_target(rig):
+    """Target manifold (p x 1.5, h + 5%) under the broad interior PDF:
+    Favre-filtered target density and energy."""
+    solver = rig["solver"]
+    pyro_gas = solver.gov_eqns.pyro_gas
+    diss = rig["diss_profile"](1000.0)
+    zero_visc = jnp.zeros(NUM_X)
+    w = jnp.array(_pdf_cases(rig["z"])["broad_interior"])
+    p_t = 1.5 * rig["pressure"]
+    dh = 0.05 * abs(rig["h_ox"])
+    params_t = jnp.array([p_t, rig["h_ox"] + dh, rig["h_fu"] + dh])
+    state_t, temp_t = solver.solve(
+        False, 30, 1e-9, 20, 1e-9, 1e-5, 10, False, 10,
+        diss, zero_visc, rig["temp_base"], *params_t, rig["state_base"],
+    )
+    y = state_t.mass_fractions
+    rho_t = pyro_gas.get_density(p_t, temp_t, y)
+    e_t = pyro_gas.get_mixture_internal_energy_mass(temp_t, y)
+    return dict(w=w, diss=diss, params_t=params_t, state_t=state_t,
+                temp_t=temp_t, rho_t=rho_t, e_t=e_t,
+                density_sim=1.0 / jnp.sum(w / rho_t),
+                energy_sim=jnp.sum(w * e_t))
+
+
+def test_reconstruction_is_favre(rig, favre_target):
+    """evaluate_flamelet_traceable returns the Favre density
+    rho_hat = 1 / <1/rho> = 1 / <R T / p> (Eq. 6) and e_hat = <e> (Eq. 7)."""
+    ft = favre_target
+    out = rig["compressible_eos"].evaluate_flamelet_traceable(
+        ft["params_t"], ft["w"], ft["diss"], jnp.zeros(NUM_X),
+        ft["temp_t"], ft["state_t"],
+    )
+    density, energy = out[2], out[3]
+    np.testing.assert_allclose(float(density), float(ft["density_sim"]),
+                               rtol=1e-10)
+    np.testing.assert_allclose(float(energy), float(ft["energy_sim"]), rtol=1e-10)
+
+
+@pytest.mark.parametrize("method", ["gauss_newton", "picard"])
+def test_residual_is_favre_density(rig, favre_target, method):
+    """The residual is R = (rho_hat - rho_sim, e_hat - e_sim), with the
+    Favre rho_hat = 1 / <1/rho>, for both update methods, evaluated at the
+    parameters entering the iteration."""
+    import copy
+    ft = favre_target
+    config = copy.deepcopy(_config())
+    config["eos"].update(update_method=method)
+    ceos = CompressibleEOS(config, rig["solver"])
+    fn = (ceos._gauss_newton_update_traceable if method == "gauss_newton"
+          else ceos._picard_update_traceable)
+    params_b = jnp.array([rig["pressure"], rig["h_ox"], rig["h_fu"]])
+    _, temp_b, _, residual, _ = fn(
+        ft["density_sim"], ft["energy_sim"], params_b, ft["w"], ft["diss"],
+        jnp.zeros(NUM_X), rig["temp_base"], rig["state_base"],
+    )
+    pyro_gas = rig["solver"].gov_eqns.pyro_gas
+    y = rig["state_base"].mass_fractions
+    rho_b = pyro_gas.get_density(rig["pressure"], rig["temp_base"], y)
+    e_b = pyro_gas.get_mixture_internal_energy_mass(rig["temp_base"], y)
+    expected = np.array([
+        float(1.0 / jnp.sum(ft["w"] / rho_b) - ft["density_sim"]),
+        float(jnp.sum(ft["w"] * e_b) - ft["energy_sim"]),
+    ])
+    np.testing.assert_allclose(np.asarray(residual), expected, rtol=1e-6)
+
+
+def test_picard_fixed_point_is_favre(rig, favre_target):
+    """At the target parameters the Picard update vanishes: the pressure
+    update p <- rho_sim <R T> has the fixed point rho_hat = rho_sim."""
+    import copy
+    ft = favre_target
+    config = copy.deepcopy(_config())
+    config["eos"].update(update_method="picard")
+    ceos = CompressibleEOS(config, rig["solver"])
+    _, _, update, _, _ = ceos._picard_update_traceable(
+        ft["density_sim"], ft["energy_sim"], ft["params_t"], ft["w"],
+        ft["diss"], jnp.zeros(NUM_X), ft["temp_t"], ft["state_t"],
+    )
+    update = np.asarray(update)
+    assert abs(update[0]) < 1e-8 * float(ft["params_t"][0]), update
+    assert np.all(np.abs(update[1:]) < 1e-8 * abs(rig["h_ox"])), update
