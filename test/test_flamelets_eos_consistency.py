@@ -483,3 +483,174 @@ def test_picard_fixed_point_is_favre(rig, favre_target):
     update = np.asarray(update)
     assert abs(update[0]) < 1e-8 * float(ft["params_t"][0]), update
     assert np.all(np.abs(update[1:]) < 1e-8 * abs(rig["h_ox"])), update
+
+
+# -- Temperature sensitivity: adjoint vs. finite differences ----------------
+# temperature_gradient returns d T~/dk for the Favre-averaged temperature
+# T~ = <T> = sum w T (for a delta PDF, the node temperature), w.r.t.
+# (p, h) with h applied to both boundaries. Pressure acts on T only through
+# the state (composition at fixed h), so (d e_hat/dk)/c_v is not dT/dk.
+
+@pytest.fixture(scope="module")
+def temperature_fd(rig):
+    solver = rig["solver"]
+    diss = rig["diss_profile"](1000.0)
+    zero_visc = jnp.zeros(NUM_X)
+
+    def temperature(params):
+        pressure, h_ox, h_fu = params
+        _, temp = solver.solve(
+            False, 30, 1e-9, 20, 1e-9, 1e-5, 10, False, 10,
+            diss, zero_visc, rig["temp_base"], pressure, h_ox, h_fu,
+            rig["state_base"],
+        )
+        return np.asarray(temp)
+
+    p, h_ox, h_fu = rig["pressure"], rig["h_ox"], rig["h_fu"]
+    dp, dh = 1e-4 * p, 1e-4 * abs(h_ox)
+    perturbed = {
+        "p": [temperature((p + s * dp, h_ox, h_fu)) for s in (1, -1)],
+        "h": [temperature((p, h_ox + s * dh, h_fu + s * dh)) for s in (1, -1)],
+    }
+    return perturbed, dict(p=dp, h=dh), diss
+
+
+@pytest.mark.parametrize("pdf_name", [
+    "delta_ox_wall", "delta_fu_wall", "delta_interior", "broad_interior",
+    "with_boundary_weights",
+])
+def test_temperature_gradient_matches_finite_differences(rig, temperature_fd,
+                                                         pdf_name):
+    perturbed, steps, diss = temperature_fd
+    w = _pdf_cases(rig["z"])[pdf_name]
+    g_t, _ = rig["compressible_eos"].temperature_gradient(
+        rig["state_base"], jnp.array(w), diss, jnp.zeros(NUM_X),
+        rig["temp_base"], rig["pressure"],
+    )
+    g_fd = np.array([w @ (perturbed[k][0] - perturbed[k][1]) / (2 * steps[k])
+                     for k in ("p", "h")])
+    rel = np.linalg.norm(np.asarray(g_t) - g_fd) / np.linalg.norm(g_fd)
+    assert rel < 1e-6, (pdf_name, rel, np.asarray(g_t), g_fd)
+
+
+# -- Burning flamelet ---------------------------------------------------------
+# The rig's baseline above never ignites (T < 450 K: pure mixing), so the
+# source-term pressure sensitivity d(wdot)/dp vanishes there and the
+# pressure components of the gradients are not exercised. This flamelet
+# starts from the equilibrium guess (as scripts/demo.py does) and burns.
+
+@pytest.fixture(scope="module")
+def burning(rig):
+    solver = rig["solver"]
+    pyro_gas = solver.gov_eqns.pyro_gas
+    sol = ct.Solution(MECH)
+    z = np.asarray(rig["z"])
+    sol.TPX = TEMP_OX, PRESSURE, "O2:0.21, N2:0.79"
+    y_ox = sol.Y
+    sol.TPX = TEMP_FU, PRESSURE, f"{FUEL}:0.5, N2:0.5"
+    y_fu = sol.Y
+    lin_h = rig["h_ox"] + (rig["h_fu"] - rig["h_ox"]) * z
+    lin_y = y_ox[:, None] + (y_fu - y_ox)[:, None] * z[None, :]
+    temp_eq = np.zeros(NUM_X)
+    for i in range(NUM_X):
+        sol.HPY = lin_h[i], PRESSURE, lin_y[:, i]
+        sol.equilibrate("HP")
+        temp_eq[i], lin_y[:, i] = sol.T, sol.Y
+    diss = rig["diss_profile"](1000.0)
+    zero_visc = jnp.zeros(NUM_X)
+
+    def solve(params, state0, temp0):
+        return solver.solve(
+            False, 30, 1e-9, 20, 1e-9, 1e-5, 15, False, 10,
+            diss, zero_visc, temp0, *params, state0,
+        )
+
+    params = (rig["pressure"], rig["h_ox"], rig["h_fu"])
+    state, temp = solve(params, FlameletState(
+        enthalpy=jnp.array(lin_h), mass_fractions=jnp.array(lin_y)),
+        jnp.array(temp_eq))
+    assert float(temp.max()) > 1500.0, "burning flamelet did not ignite"
+
+    p, h_ox, h_fu = params
+    dp, dh = 1e-4 * p, 1e-4 * abs(h_ox)
+    perturbed = {}
+    for key, plus, minus in (
+            ("p", (p + dp, h_ox, h_fu), (p - dp, h_ox, h_fu)),
+            ("h", (p, h_ox + dh, h_fu + dh), (p, h_ox - dh, h_fu - dh))):
+        out = []
+        for prm in (plus, minus):
+            st, tp = solve(prm, state, temp)
+            y = st.mass_fractions
+            out.append(dict(
+                temp=np.asarray(tp),
+                rho=np.asarray(pyro_gas.get_density(prm[0], tp, y)),
+                e=np.asarray(pyro_gas.get_mixture_internal_energy_mass(tp, y)),
+            ))
+        perturbed[key] = out
+    return dict(state=state, temp=temp, diss=diss, pressure=p,
+                perturbed=perturbed, steps=dict(p=dp, h=dh))
+
+
+@pytest.mark.parametrize("pdf_name", ["delta_interior", "broad_interior",
+                                      "delta_fu_wall"])
+def test_gradients_burning_match_finite_differences(rig, burning, pdf_name):
+    """Temperature, Favre density and energy gradients on the burning
+    flamelet, where the pressure components carry the source-term
+    sensitivity."""
+    b = burning
+    w = _pdf_cases(rig["z"])[pdf_name]
+    ceos = rig["compressible_eos"]
+    args = (b["state"], jnp.array(w), b["diss"], jnp.zeros(NUM_X), b["temp"],
+            b["pressure"])
+    g_t, _ = ceos.temperature_gradient(*args)
+    (g_rho, g_e), _ = ceos.eos_gradient(*args)
+    fd = {q: np.empty(2) for q in ("temp", "rho", "e")}
+    for j, key in enumerate(("p", "h")):
+        plus, minus = b["perturbed"][key]
+        step = 2 * b["steps"][key]
+        fd["temp"][j] = w @ (plus["temp"] - minus["temp"]) / step
+        fd["e"][j] = w @ (plus["e"] - minus["e"]) / step
+        fd["rho"][j] = (1.0 / (w @ (1.0 / plus["rho"]))
+                        - 1.0 / (w @ (1.0 / minus["rho"]))) / step
+    for name, g in (("temp", g_t), ("rho", g_rho), ("e", g_e)):
+        g = np.asarray(g)
+        # each component separately: the pressure one is the point here
+        rel = np.abs(g - fd[name]) / np.abs(fd[name])
+        assert np.all(rel < 1e-5), (pdf_name, name, g, fd[name])
+
+
+def test_temperature_gradient_pressure_sign(rig, burning):
+    """At the stoichiometric node of a burning flamelet, raising p raises
+    T (faster chemistry at fixed h): dT/dp > 0, whereas
+    (d e_hat/dp) / c_v < 0."""
+    i = int(np.argmin(np.abs(np.asarray(rig["z"]) - rig["z_st"])))
+    w = jnp.zeros(NUM_X).at[i].set(1.0)
+    b = burning
+    args = (b["state"], w, b["diss"], jnp.zeros(NUM_X), b["temp"],
+            b["pressure"])
+    g_t, _ = rig["compressible_eos"].temperature_gradient(*args)
+    (_, g_e), _ = rig["compressible_eos"].eos_gradient(*args)
+    assert float(g_t[0]) > 0.0 and float(g_e[0]) < 0.0, (g_t, g_e)
+
+
+def test_temperature_gradient_batch_matches_single(rig):
+    ceos = rig["compressible_eos"]
+    diss = rig["diss_profile"](1000.0)
+    cases = _pdf_cases(rig["z"])
+    names = ["delta_interior", "broad_interior"]
+    w = jnp.stack([jnp.array(cases[n]) for n in names])
+    n = len(names)
+    tile = lambda a: jnp.tile(a[None], (n,) + (1,) * a.ndim)  # noqa: E731
+    state = FlameletState(enthalpy=tile(rig["state_base"].enthalpy),
+                          mass_fractions=tile(rig["state_base"].mass_fractions))
+    g_b, _ = ceos.temperature_gradient_batch(
+        state, w, tile(diss), tile(jnp.zeros(NUM_X)), tile(rig["temp_base"]),
+        jnp.full(n, rig["pressure"]),
+    )
+    for k in range(n):
+        g_s, _ = ceos.temperature_gradient(
+            rig["state_base"], w[k], diss, jnp.zeros(NUM_X), rig["temp_base"],
+            rig["pressure"],
+        )
+        np.testing.assert_allclose(np.asarray(g_b[k]), np.asarray(g_s),
+                                   rtol=1e-12)
