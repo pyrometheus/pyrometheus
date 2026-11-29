@@ -146,6 +146,15 @@ class FlameletEquations:
             ),
             in_axes=(1, 0, None)
         )
+        # Temperature (implicit in h and Y) and its state Jacobian, for
+        # temperature sensitivities
+        self.temperature_jacobian = jax.vmap(
+            jax.jacfwd(
+                self.local_temperature,
+                argnums=0
+            ),
+            in_axes=(1, 0, None)
+        )
 
     def _enforce_dirichlet_bcs(self,
                                diss_rate: jnp.ndarray):
@@ -514,6 +523,18 @@ class FlameletEquations:
         lower_blocks = self.laplacian.lower_blocks
         upper_blocks = self.laplacian.upper_blocks
         return (lower_blocks, central_blocks, upper_blocks)
+
+    def local_temperature(self,
+                          local_state_as_array: jnp.ndarray,
+                          local_temp_guess: jnp.float64,
+                          pressure: jnp.float64):
+        """Per-grid-point temperature recovered implicitly from the local
+        enthalpy and mass fractions (``pressure`` is unused: ``T = T(h,
+        Y)``; it is kept for a signature matching
+        :meth:`local_compressible_eos_rt`)."""
+        return self.pyro_gas.get_temperature_from_enthalpy(
+            local_state_as_array[0], local_state_as_array[1:], local_temp_guess
+        )
 
     def local_compressible_eos_rt(self,
                                   local_state_as_array: jnp.ndarray,

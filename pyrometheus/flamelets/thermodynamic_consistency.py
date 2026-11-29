@@ -365,6 +365,83 @@ class CompressibleEOS:
             temp_guess, pressure,
         )
 
+    @partial(jax.jit, static_argnums=0)
+    def temperature_gradient(self,
+                             state: FlameletState,
+                             mixture_fraction_pdf: jnp.ndarray,
+                             diss_rate: jnp.ndarray,
+                             viscous_diss: jnp.ndarray,
+                             temp_guess: jnp.ndarray,
+                             pressure: jnp.float64):
+        """Adjoint gradient of the Favre-averaged temperature
+        ``T~ = <T>`` (for a delta PDF, the node temperature) with respect
+        to ``(p, h)``.
+
+        The adjoint right-hand side is ``-w dT/dphi`` with ``T = T(h, Y)``
+        recovered implicitly; ``T`` has no explicit pressure dependence,
+        so ``dT~/dp`` is the source-term contraction with the adjoint
+        alone, as for the energy in :meth:`eos_gradient`.  Note that
+        ``(d e_hat/dk) / c_v`` is not ``dT~/dk``: at fixed ``h``, pressure
+        changes ``T`` through the composition.
+
+        Returns
+        -------
+        tuple
+            ``(temperature_gradient, adjoint_state)``; the gradient is a
+            length-2 array ``(d/dp, d/dh_boundary)`` (the latter applied
+            to both boundary enthalpies).
+        """
+        state_as_array = _state_to_array(state)
+        temp_jacobian = self.fwd_solver.gov_eqns.temperature_jacobian(
+            state_as_array,
+            temp_guess,
+            pressure
+        )
+        adj_ops = self.fwd_solver.gov_eqns.adjoint_operator(
+            state,
+            diss_rate,
+            viscous_diss,
+            temp_guess,
+            pressure
+        )
+        ds_dp = self.fwd_solver.gov_eqns.source_gradient_wrt_pressure(
+            state_as_array,
+            viscous_diss,
+            temp_guess,
+            pressure
+        ) / (0.5 * diss_rate[:, None])
+        # Masked on the Dirichlet rows, as in eos_gradient
+        ds_dp = ds_dp.at[0].set(0.0).at[-1].set(0.0)
+
+        adj_rhs = -temp_jacobian.T * mixture_fraction_pdf
+        adjoint_as_array, gradient_ox, gradient_fu = self._solve_adjoint(
+            adj_ops, adj_rhs
+        )
+        gradient_p = jnp.sum(jnp.einsum("ij,ji->i", ds_dp, adjoint_as_array))
+        return (
+            jnp.stack((gradient_p, gradient_ox + gradient_fu)),
+            _array_to_state(adjoint_as_array),
+        )
+
+    @partial(jax.jit, static_argnums=0)
+    def temperature_gradient_batch(self,
+                                   state: FlameletState,
+                                   mixture_fraction_pdf: jnp.ndarray,
+                                   diss_rate: jnp.ndarray,
+                                   viscous_diss: jnp.ndarray,
+                                   temp_guess: jnp.ndarray,
+                                   pressure: jnp.ndarray):
+        """Batched twin of :meth:`temperature_gradient` via ``jax.vmap``;
+        every argument is batched along its leading axis, as in
+        :meth:`eos_gradient_batch`."""
+        return jax.vmap(
+            self.temperature_gradient,
+            in_axes=(0, 0, 0, 0, 0, 0),
+        )(
+            state, mixture_fraction_pdf, diss_rate, viscous_diss,
+            temp_guess, pressure,
+        )
+
     def evaluate_flamelet(self,
                           params: jnp.ndarray,
                           mixture_fraction_pdf,
