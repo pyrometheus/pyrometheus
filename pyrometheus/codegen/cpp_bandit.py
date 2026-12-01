@@ -419,18 +419,39 @@ struct ${name}
         return k_fwd;
     }
 
+    %if bandit_mech.rate_temperature_floor is not None:
+    // Kinetics reads every temperature raised to the floor below which
+    // its library stops evaluating rates.
+    static TemperatureT get_rate_temperature(TemperatureT const &temperature)
+    {
+        %if bandit_mech.num_temp == 1:
+        return ${cgm(bandit_mech.rate_temperature_exprs[0])};
+        %else:
+        TemperatureT rate_temperature;
+        %for k, expr in enumerate(bandit_mech.rate_temperature_exprs):
+        rate_temperature[${k}] = ${cgm(expr)};
+        %endfor
+        return rate_temperature;
+        %endif
+    }
+
+    %endif
+<% rate_temperature = bandit_mech.rate_temperature_name %>
     static ReactionsT get_net_rates_of_progress(
         [[maybe_unused]] TemperatureT const &temperature,
         [[maybe_unused]] SpeciesT const &concentrations)
     {
         %if bandit_mech.num_reactions:
+        %if bandit_mech.rate_temperature_floor is not None:
+        const TemperatureT rate_temperature = get_rate_temperature(temperature);
+        %endif
         const ReactionsT k_fwd =
-            get_fwd_rate_coefficients(temperature, concentrations);
-        const ReactionsT log_k_eq = get_equilibrium_constants(temperature);
+            get_fwd_rate_coefficients(${rate_temperature}, concentrations);
+        const ReactionsT log_k_eq = get_equilibrium_constants(${rate_temperature});
         %endif
         ReactionsT r_net;
         %for i, expr in enumerate(bandit_mech.mass_action_rates):
-        r_net[${i}] = ${cgm(expr)};
+        r_net[${i}] = ${cgm(bandit_mech.at_rate_temperature(expr))};
         %endfor
         return r_net;
     }
@@ -507,11 +528,14 @@ struct ${name}
         ScalarT density, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
     {
+        %if bandit_mech.rate_temperature_floor is not None:
+        const TemperatureT rate_temperature = get_rate_temperature(temperature);
+        %endif
         [[maybe_unused]] const ScalarT pressure = get_pressure(
-            density, temperature, mass_fractions);
+            density, ${bandit_mech.rate_temperature_name}, mass_fractions);
         return 0.0
             %for expr in bandit_mech.vt_energy_transfer_exprs:
-            + ${cgm(expr)}
+            + ${cgm(bandit_mech.at_rate_temperature(expr))}
             %endfor
             ;
     }

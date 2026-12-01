@@ -942,6 +942,46 @@ def test_net_production_rates_match_plato(case, state, composition, density):
     )
 
 
+# Below Plato's rate floor, Tmin_rate = 350 K (TMIN_RATE_DEF in
+# utils_constants.F90), and above the NASA fits. Plato raises every
+# temperature to the floor before it evaluates rates, equilibrium
+# constants and energy transfer (kinetics_source.F90, get_source_mt_sts).
+cold_states = [
+    (50.0, 50.0, 50.0), (200.0, 200.0, 200.0), (300.0, 300.0, 300.0),
+    (300.0, 50.0, 300.0), (2000.0, 100.0, 2000.0), (100.0, 3000.0, 100.0),
+]
+hot_states = [(25000.0, 25000.0, 25000.0), (25000.0, 10000.0, 25000.0)]
+
+
+@block("kinetics")
+@pytest.mark.parametrize("composition", composition_names)
+@pytest.mark.parametrize("state", cold_states + hot_states)
+def test_net_production_rates_at_extreme_temperatures_match_plato(
+        case, state, composition):
+    temperature = case.temperature(state)
+    mass_fractions = mass_fractions_for(case, composition)
+    density = 5e-2
+    expected = plato_source_terms(
+        case.oracle, density * mass_fractions, temperature
+    )[:case.mech.num_species]
+    actual = case.gas.get_net_production_rates(
+        density, temperature, mass_fractions
+    ) * case.gas.molecular_weights
+    assert np.all(np.isfinite(actual))
+    np.testing.assert_allclose(
+        actual, expected, rtol=1e-10, atol=1e-10 * np.abs(expected).max()
+    )
+
+
+def test_rate_temperature_floor_is_plato_default(case):
+    assert case.mech.rate_temperature_floor == 350.0
+    floored = case.gas.get_rate_temperature(case.temperature((50.0,) * 3))
+    np.testing.assert_array_equal(floored, case.temperature((350.0,) * 3))
+    unchanged = case.temperature((400.0, 9000.0, 351.0))
+    np.testing.assert_array_equal(
+        case.gas.get_rate_temperature(unchanged), unchanged)
+
+
 @block("kinetics")
 def test_net_production_rates_conserve_mass(case):
     mass_fractions = mass_fractions_for(case, "dissociated")
@@ -972,12 +1012,17 @@ def test_pressure_relaxation_times_match_plato(case, heavy):
     )
 
 
-def plato_vibrational_source(case, density, temperature, mass_fractions):
+def plato_vibrational_source(case, density, temperature, mass_fractions,
+                             plato_temperature=None):
     """Split Plato's Tv-equation source into its Landau-Teller (VT) part
     and its chemistry-vibration (CV) part, sum_s omega_s e_vib,s(Tv).
+    Plato is asked at *plato_temperature* when given, and the CV part is
+    evaluated at *temperature*.
     """
+    if plato_temperature is None:
+        plato_temperature = temperature
     omega = plato_source_terms(
-        case.oracle, density * mass_fractions, temperature
+        case.oracle, density * mass_fractions, plato_temperature
     )
     num_species = case.mech.num_species
     chemistry_vibration = np.sum(
@@ -1000,6 +1045,33 @@ def test_vt_energy_transfer_matches_plato(case, state, composition):
     actual = case.gas.get_vt_energy_transfer_source(
         5e-2, temperature, mass_fractions
     )
+    assert actual == pytest.approx(
+        total - chemistry_vibration,
+        rel=relaxation_time_rtol, abs=1e-10 * abs(chemistry_vibration)
+    )
+
+
+@block("energy_exchange")
+@pytest.mark.parametrize("composition", composition_names)
+@pytest.mark.parametrize("state", cold_states)
+def test_vt_energy_transfer_below_rate_floor_matches_plato(
+        case, state, composition):
+    require(case, multi_temperature=True, vt=True)
+    if case.spec.is_ionized:
+        # Below the floor recombination is fast, and the electron-impact
+        # energy that Plato books to the Tv equation (omega_ee,
+        # kinetics_source.F90) is no longer negligible against VT.
+        pytest.skip("Plato's Tv source carries electron-impact energy")
+    temperature = case.temperature(state)
+    mass_fractions = mass_fractions_for(case, composition)
+    total, chemistry_vibration = plato_vibrational_source(
+        case, 5e-2, case.gas.get_rate_temperature(temperature),
+        mass_fractions, temperature
+    )
+    actual = case.gas.get_vt_energy_transfer_source(
+        5e-2, temperature, mass_fractions
+    )
+    assert np.isfinite(actual)
     assert actual == pytest.approx(
         total - chemistry_vibration,
         rel=relaxation_time_rtol, abs=1e-10 * abs(chemistry_vibration)

@@ -190,6 +190,14 @@ states = [
 ]
 
 
+# Plato raises temperatures below 350 K to it before evaluating kinetics,
+# and continues its NASA fits linearly outside 200 K to 20000 K.
+extreme_states = [
+    (50.0, 50.0, 50.0), (300.0, 100.0, 300.0), (2000.0, 100.0, 2000.0),
+    (25000.0, 25000.0, 25000.0), (25000.0, 10000.0, 25000.0),
+]
+
+
 def state_id(state):
     return "-".join(map(str, map(int, state)))
 
@@ -225,7 +233,7 @@ shared_functions = [
     "get_mixture_specific_heat_cv_mass", "get_mixture_enthalpy_mass",
     "get_mixture_internal_energy_mass", "get_equilibrium_constants",
     "get_fwd_rate_coefficients", "get_net_rates_of_progress",
-    "get_net_production_rates",
+    "get_net_production_rates", "get_rate_temperature",
     "get_species_vibrational_energies",
     "get_species_vibrational_specific_heats",
     "get_pressure_relaxation_times", "get_vt_energy_transfer_source",
@@ -277,6 +285,23 @@ def test_cpp_matches_generated_python(case, function, state):
     )
 
 
+@pytest.mark.parametrize("state", extreme_states, ids=state_id)
+@pytest.mark.parametrize("function", shared_functions)
+def test_cpp_matches_generated_python_at_extreme_temperatures(
+        case, function, state):
+    require(case, library="plato")
+    if not hasattr(case.gas, function):
+        pytest.skip(f"{case.spec.label} does not generate {function}")
+    arguments = call_arguments(case, function, state, case.mass_fractions())
+    expected = np.asarray(getattr(case.gas, function)(*arguments), dtype=float)
+    actual = np.asarray(getattr(case.cpp, function)(*arguments))
+    assert np.all(np.isfinite(actual))
+    rtol = cancellation_rtol.get(function, 1e-12)
+    np.testing.assert_allclose(
+        actual, expected, rtol=rtol, atol=rtol * np.abs(expected).max()
+    )
+
+
 def test_cpp_generates_what_python_generates(case):
     cpp_functions = {name for name in dir(case.cpp) if name.startswith("get_")}
     python_functions = {
@@ -317,10 +342,18 @@ def test_cpp_temperature_inversion_round_trips(case, do_energy):
     ) == pytest.approx(temperature, rel=1e-9)
 
 
-def test_cpp_jacobian_matches_finite_difference(case):
+@pytest.mark.parametrize("which", ["last", "cold", "hot"])
+def test_cpp_jacobian_matches_finite_difference(case, which):
     if not case.spec.jacobian:
         pytest.skip("the Jacobian is generated for a subset of cases")
-    state = states_for(case)[-1]
+    if which != "last" and case.spec.library != "plato":
+        pytest.skip("checks Plato's rate floor and fit range")
+    state = {
+        "last": states_for(case)[-1],
+        # Below the rate floor the temperature columns vanish.
+        "cold": (200.0, 100.0, 200.0),
+        "hot": extreme_states[-1],
+    }[which]
     density = 5e-2
     temperature = np.atleast_1d(case.temperature(state)).astype(float)
     mass_fractions = case.mass_fractions()
@@ -495,6 +528,23 @@ def test_cpp_transport_matches_plato(case, state):
 def test_cpp_production_rates_match_plato(case, state):
     # Ionized kinetics is a known gap of the bandit port itself; see
     # test_plato_parity.known_gaps.
+    require(case, library="plato", ionized=False)
+    density = 5e-2
+    temperature = case.temperature(state)
+    mass_fractions = case.mass_fractions()
+    expected = plato_oracle(case).get_production_rates(
+        density * mass_fractions, np.atleast_1d(temperature)
+    )
+    actual = np.asarray(case.cpp.get_net_production_rates(
+        density, temperature, mass_fractions)) * case.cpp.molecular_weights
+    np.testing.assert_allclose(
+        actual, expected, rtol=1e-10, atol=1e-10 * np.abs(expected).max()
+    )
+
+
+@pytest.mark.parametrize("state", extreme_states, ids=state_id)
+def test_cpp_production_rates_at_extreme_temperatures_match_plato(
+        case, state):
     require(case, library="plato", ionized=False)
     density = 5e-2
     temperature = case.temperature(state)

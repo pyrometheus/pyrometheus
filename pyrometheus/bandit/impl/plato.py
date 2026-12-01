@@ -34,6 +34,9 @@ from pyrometheus.bandit.chem_expr.thermo import (
 # of formation).
 standard_reference_temperature = 298.15
 
+# Plato's TMIN_RATE_DEF (utils_constants.F90) [K].
+default_rate_temperature_floor = 350.0
+
 # {{{ Map reaction type from human-readable to plato naming convention
 
 _reaction_dict = {
@@ -112,6 +115,17 @@ class PlatoMechanism(BaseMechanism):
         its clamp-and-extrapolate change (``clamp_to_range``,
         nasa_thermo_utils.F90). Plato's Python interface does not report
         it, so it is set here.
+
+    .. attribute:: rate_temperature_floor
+
+        Plato's ``Tmin_rate``: get_source raises every temperature to it
+        before it evaluates rates, equilibrium constants, the pressure and
+        the energy transfer terms (kinetics_source.F90, get_source_mt_sts).
+        A mixture file may set it with ``TMIN_RATE``
+        (thermo_initialize.F90), but Plato's Python interface cannot read
+        it back, so this defaults to Plato's ``TMIN_RATE_DEF``
+        (utils_constants.F90), which air5 and air11 in its database keep.
+        Pass the mixture's value for one that sets ``TMIN_RATE``.
     """
 
     def __init__(self,
@@ -121,9 +135,11 @@ class PlatoMechanism(BaseMechanism):
                  plato_db_path,
                  pyro_np=np,
                  hardcode_params=True,
-                 clamp_thermo_to_fit_range=True):
+                 clamp_thermo_to_fit_range=True,
+                 rate_temperature_floor=default_rate_temperature_floor):
         self.hardcode_params = hardcode_params
         self.clamp_thermo_to_fit_range = clamp_thermo_to_fit_range
+        self.rate_temperature_floor = rate_temperature_floor
         self.namespace = Plato(mixture, reaction_set, transfer, plato_db_path)
         self.nonequil_thermo = self.namespace.nonequil_thermo
         self._build_reaction_list()

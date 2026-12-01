@@ -71,6 +71,10 @@ class BaseMechanism:
     pair_collision_integrals: List[List[PairCollisionIntegrals]] = None
     mixture_transport: MixtureTransport = None
     mole_fraction_tolerance: float = 0.0
+    # Lowest temperature [K] at which rates, equilibrium constants and
+    # energy transfer are evaluated; colder temperatures are raised to it.
+    # None leaves them unbounded.
+    rate_temperature_floor: float = None
 
     # Composing the full chemistry graph and differentiating it (see
     # make_species_production_rate_jacobian) gets slower than the staged
@@ -145,6 +149,45 @@ class BaseMechanism:
             )
             for temperature, members in groups.items()
         )
+
+    def _temperature_components(self):
+        """:returns: Each temperature as the generated code reads it."""
+        if self.num_temp == 1:
+            return [p.Variable("temperature")]
+        return [p.Variable("temperature")[k] for k in range(self.num_temp)]
+
+    @property
+    def rate_temperature_exprs(self):
+        """:returns: Each temperature raised to
+            :attr:`rate_temperature_floor`, in the order the generated
+            code holds them, or *None* without a floor.
+        """
+        if self.rate_temperature_floor is None:
+            return None
+        floor = float(self.rate_temperature_floor)
+        return [
+            p.If(p.Comparison(temperature, "<", floor), floor, temperature)
+            for temperature in self._temperature_components()
+        ]
+
+    def at_rate_temperature(self, expr):
+        """:returns: *expr* reading the floored temperatures that
+            generated code holds in ``rate_temperature``, or *expr*
+            itself without a floor.
+        """
+        if self.rate_temperature_floor is None:
+            return expr
+        from pymbolic import substitute
+        return substitute(
+            expr, {p.Variable("temperature"): p.Variable("rate_temperature")}
+        )
+
+    @property
+    def rate_temperature_name(self):
+        """:returns: The name generated kinetics passes temperatures by."""
+        if self.rate_temperature_floor is None:
+            return "temperature"
+        return "rate_temperature"
 
     @property
     def num_vt_molecules(self):
@@ -543,10 +586,19 @@ class BaseMechanism:
             log_k_eq[j]: substitute(self.equil_constants[j], gibbs_subst)
             for j in range(self.num_reactions)
         })
+        # Generated kinetics reads floored temperatures; every temperature
+        # in a rate of progress is a kinetic one, so floor them all.
+        floor_subst = {}
+        if self.rate_temperature_floor is not None:
+            floor_subst = dict(zip(self._temperature_components(),
+                                   self.rate_temperature_exprs))
         r_net_subst = {
             r_net[j]: substitute(
-                substitute(self.mass_action_rates[j], rate_subst),
-                conc_subst
+                substitute(
+                    substitute(self.mass_action_rates[j], rate_subst),
+                    conc_subst
+                ),
+                floor_subst
             )
             for j in range(self.num_reactions)
         }

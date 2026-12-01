@@ -193,3 +193,61 @@ def test_fortran_vt_energy_transfer_matches_plato(case, state, composition):
         omega[num_species + 1] - chemistry_vibration,
         rel=2e-8, abs=1e-10 * abs(chemistry_vibration)
     )
+
+
+# {{{ rate floor and fit range
+
+# (Th, Tv) below Plato's rate floor, Tmin_rate = 350 K, and above the
+# NASA fits (20000 K).
+extreme_states = [
+    (50.0, 50.0), (300.0, 100.0), (2000.0, 100.0), (100.0, 3000.0),
+    (25000.0, 25000.0), (25000.0, 10000.0),
+]
+
+
+@pytest.mark.parametrize("state", extreme_states)
+def test_fortran_production_rates_at_extreme_temperatures_match_plato(
+        case, state):
+    temperature = case.temperature(state)
+    mass_fractions = case.mass_fractions("dissociated")
+    density = 5e-2
+    expected = plato_source_terms(
+        case.oracle, density * mass_fractions, temperature
+    )[:case.mech.num_species]
+    actual = case.module.get_net_production_rates(
+        density, temperature, mass_fractions
+    ) * case.mech.molecular_weights
+    assert np.all(np.isfinite(actual))
+    np.testing.assert_allclose(
+        actual, expected, rtol=1e-10, atol=1e-10 * np.abs(expected).max()
+    )
+
+
+@pytest.mark.parametrize("state", extreme_states[:4])
+def test_fortran_vt_energy_transfer_below_rate_floor_matches_plato(
+        case, state):
+    if case.mech.num_temp == 1:
+        pytest.skip("needs a vibrational temperature")
+    temperature = case.temperature(state)
+    rate_temperature = case.module.get_rate_temperature(temperature)
+    np.testing.assert_array_equal(
+        rate_temperature, np.maximum(temperature, 350.0))
+    mass_fractions = case.mass_fractions("dissociated")
+    density = 5e-2
+    num_species = case.mech.num_species
+    omega = plato_source_terms(
+        case.oracle, density * mass_fractions, temperature
+    )
+    chemistry_vibration = np.sum(
+        omega[:num_species]
+        * case.module.get_nasa_polynomial_vibrational_energy(rate_temperature)
+    )
+    actual = case.module.get_vt_energy_transfer_source(
+        density, temperature, mass_fractions
+    )
+    assert actual == pytest.approx(
+        omega[num_species + 1] - chemistry_vibration,
+        rel=2e-8, abs=1e-10 * abs(chemistry_vibration)
+    )
+
+# }}}

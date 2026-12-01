@@ -129,6 +129,18 @@ def temperature_decl(real_type, bandit_mech, intent="in"):
         return f"{real_type}, intent({intent}) :: temperature"
 
 
+def rate_temperature_decl(real_type, bandit_mech, intent):
+    """Return the declaration of *rate_temperature*, shaped like
+    *temperature*: a dummy argument with *intent*, or a local variable
+    when *intent* is *None*.
+    """
+    intent_attribute = f", intent({intent})" if intent else ""
+    if bandit_mech.num_temp > 1:
+        return (f"{real_type}{intent_attribute}, "
+                f"dimension({bandit_mech.num_temp}) :: rate_temperature")
+    return f"{real_type}{intent_attribute} :: rate_temperature"
+
+
 def temperature_leading_term(bandit_mech):
     """Return the Fortran expression for the temperature used to scale
     mixture-averaged quantities (enthalpy, energy) that are not already
@@ -693,6 +705,27 @@ contains
 
     end subroutine get_fwd_rate_coefficients
 
+    %if bandit_mech.rate_temperature_floor is not None:
+    subroutine get_rate_temperature(temperature, rate_temperature)
+
+        ! Kinetics reads every temperature raised to the floor below
+        ! which its library stops evaluating rates.
+        GPU_ROUTINE(get_rate_temperature)
+
+        ${temperature_decl(real_type, bandit_mech)}
+        ${rate_temperature_decl(real_type, bandit_mech, "out")}
+
+        %if bandit_mech.num_temp == 1:
+        rate_temperature = ${cgm(bandit_mech.rate_temperature_exprs[0])}
+        %else:
+        %for k, expr in enumerate(bandit_mech.rate_temperature_exprs):
+        rate_temperature(${k+1}) = ${cgm(expr)}
+        %endfor
+        %endif
+
+    end subroutine get_rate_temperature
+
+    %endif
     subroutine get_net_rates_of_progress(temperature, concentrations, r_net)
 
         GPU_ROUTINE(get_net_rates_of_progress)
@@ -704,11 +737,18 @@ contains
 
         ${real_type}, dimension(${bandit_mech.num_reactions}) :: k_fwd
         ${real_type}, dimension(${bandit_mech.num_reactions}) :: log_k_eq
+        %if bandit_mech.rate_temperature_floor is not None:
+        ${rate_temperature_decl(real_type, bandit_mech, None)}
 
-        call get_fwd_rate_coefficients(temperature, concentrations, k_fwd)
-        call get_equilibrium_constants(temperature, log_k_eq)
+        call get_rate_temperature(temperature, rate_temperature)
+        %endif
+
+        call get_fwd_rate_coefficients(&
+            & ${bandit_mech.rate_temperature_name}, concentrations, k_fwd)
+        call get_equilibrium_constants(&
+            & ${bandit_mech.rate_temperature_name}, log_k_eq)
         %for i, expr in enumerate(bandit_mech.mass_action_rates):
-        r_net(${i+1}) = ${cgm(expr)}
+        r_net(${i+1}) = ${cgm(bandit_mech.at_rate_temperature(expr))}
         %endfor
 
     end subroutine get_net_rates_of_progress
@@ -817,11 +857,17 @@ contains
         ${real_type}, intent(out) :: omega_vt
 
         ${real_type} :: pressure
+        %if bandit_mech.rate_temperature_floor is not None:
+        ${rate_temperature_decl(real_type, bandit_mech, None)}
 
-        call get_pressure(density, temperature, mass_fractions, pressure)
+        call get_rate_temperature(temperature, rate_temperature)
+        %endif
+
+        call get_pressure(density, &
+            & ${bandit_mech.rate_temperature_name}, mass_fractions, pressure)
         omega_vt = 0.d0
         %for expr in bandit_mech.vt_energy_transfer_exprs:
-        omega_vt = omega_vt + ${cgm(expr)}
+        omega_vt = omega_vt + ${cgm(bandit_mech.at_rate_temperature(expr))}
         %endfor
 
     end subroutine get_vt_energy_transfer_source
@@ -1103,6 +1149,7 @@ class FortranBanditCodeGenerator(CodeGenerator):
             float_to_fortran=float_to_fortran,
             boltzmann=transport_boltzmann,
             temperature_decl=temperature_decl,
+            rate_temperature_decl=rate_temperature_decl,
             temperature_leading_term=temperature_leading_term,
 
             real_type=opts.scalar_type or "real(dp)",

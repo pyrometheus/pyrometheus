@@ -295,14 +295,32 @@ class Thermochemistry:
             %endfor
         ])
 
+    %if bandit_mech.rate_temperature_floor is not None:
+    def get_rate_temperature(self, temperature):
+        %if bandit_mech.num_temp == 1:
+        return ${cgm(bandit_mech.rate_temperature_exprs[0])}
+        %else:
+        return self._pyro_make_array([
+            %for expr in bandit_mech.rate_temperature_exprs:
+            ${cgm(expr)},
+            %endfor
+        ])
+        %endif
+
+    %endif
     def get_net_rates_of_progress(self, temperature, concentrations):
         %if bandit_mech.num_reactions:
-        k_fwd = self.get_fwd_rate_coefficients(temperature, concentrations)
-        log_k_eq = self.get_equilibrium_constants(temperature)
+        %if bandit_mech.rate_temperature_floor is not None:
+        rate_temperature = self.get_rate_temperature(temperature)
+        %endif
+        k_fwd = self.get_fwd_rate_coefficients(
+            ${bandit_mech.rate_temperature_name}, concentrations)
+        log_k_eq = self.get_equilibrium_constants(
+            ${bandit_mech.rate_temperature_name})
         %endif
         return self._pyro_make_array([
             %for expr in bandit_mech.mass_action_rates:
-            ${cgm(expr)},
+            ${cgm(bandit_mech.at_rate_temperature(expr))},
             %endfor
         ])
 
@@ -347,10 +365,14 @@ class Thermochemistry:
 
     def get_vt_energy_transfer_source(self, density, temperature, mass_fractions):
         ones = self._pyro_ones_like(temperature[0])
-        pressure = self.get_pressure(density, temperature, mass_fractions)
+        %if bandit_mech.rate_temperature_floor is not None:
+        rate_temperature = self.get_rate_temperature(temperature)
+        %endif
+        pressure = self.get_pressure(
+            density, ${bandit_mech.rate_temperature_name}, mass_fractions)
         return (
             %for expr in bandit_mech.vt_energy_transfer_exprs:
-            + ${cgm(expr)}
+            + ${cgm(bandit_mech.at_rate_temperature(expr))}
             %endfor
         ) * ones
 
