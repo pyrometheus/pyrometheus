@@ -129,6 +129,18 @@ def temperature_decl(real_type, bandit_mech, intent="in"):
         return f"{real_type}, intent({intent}) :: temperature"
 
 
+def rate_temperature_decl(real_type, bandit_mech, intent):
+    """Return the declaration of *rate_temperature*, shaped like
+    *temperature*: a dummy argument with *intent*, or a local variable
+    when *intent* is *None*.
+    """
+    intent_attribute = f", intent({intent})" if intent else ""
+    if bandit_mech.num_temp > 1:
+        return (f"{real_type}{intent_attribute}, "
+                f"dimension({bandit_mech.num_temp}) :: rate_temperature")
+    return f"{real_type}{intent_attribute} :: rate_temperature"
+
+
 def temperature_leading_term(bandit_mech):
     """Return the Fortran expression for the temperature used to scale
     mixture-averaged quantities (enthalpy, energy) that are not already
@@ -693,6 +705,27 @@ contains
 
     end subroutine get_fwd_rate_coefficients
 
+    %if bandit_mech.rate_temperature_floor is not None:
+    subroutine get_rate_temperature(temperature, rate_temperature)
+
+        ! Kinetics reads every temperature raised to the floor below
+        ! which its library stops evaluating rates.
+        GPU_ROUTINE(get_rate_temperature)
+
+        ${temperature_decl(real_type, bandit_mech)}
+        ${rate_temperature_decl(real_type, bandit_mech, "out")}
+
+        %if bandit_mech.num_temp == 1:
+        rate_temperature = ${cgm(bandit_mech.rate_temperature_exprs[0])}
+        %else:
+        %for k, expr in enumerate(bandit_mech.rate_temperature_exprs):
+        rate_temperature(${k+1}) = ${cgm(expr)}
+        %endfor
+        %endif
+
+    end subroutine get_rate_temperature
+
+    %endif
     subroutine get_net_rates_of_progress(temperature, concentrations, r_net)
 
         GPU_ROUTINE(get_net_rates_of_progress)
@@ -704,11 +737,16 @@ contains
 
         ${real_type}, dimension(${bandit_mech.num_reactions}) :: k_fwd
         ${real_type}, dimension(${bandit_mech.num_reactions}) :: log_k_eq
+        %if bandit_mech.rate_temperature_floor is not None:
+        ${rate_temperature_decl(real_type, bandit_mech, None)}
 
-        call get_fwd_rate_coefficients(temperature, concentrations, k_fwd)
-        call get_equilibrium_constants(temperature, log_k_eq)
+        call get_rate_temperature(temperature, rate_temperature)
+        %endif
+
+        call get_fwd_rate_coefficients(${rate_temperature}, concentrations, k_fwd)
+        call get_equilibrium_constants(${rate_temperature}, log_k_eq)
         %for i, expr in enumerate(bandit_mech.mass_action_rates):
-        r_net(${i+1}) = ${cgm(expr)}
+        r_net(${i+1}) = ${cgm(bandit_mech.at_rate_temperature(expr))}
         %endfor
 
     end subroutine get_net_rates_of_progress
@@ -754,6 +792,11 @@ contains
         ${real_type}, intent(out), dimension( &
             ${bandit_mech.num_species}, &
             ${1 + bandit_mech.num_temp + bandit_mech.num_species}) :: jacobian
+        %if bandit_mech.rate_temperature_floor is not None:
+        ${rate_temperature_decl(real_type, bandit_mech, None)}
+
+        call get_rate_temperature(temperature, rate_temperature)
+        %endif
 
         %for i, row in enumerate(bandit_mech.species_production_rate_jacobian_exprs):
         %for j, entry in enumerate(row):
@@ -817,11 +860,16 @@ contains
         ${real_type}, intent(out) :: omega_vt
 
         ${real_type} :: pressure
+        %if bandit_mech.rate_temperature_floor is not None:
+        ${rate_temperature_decl(real_type, bandit_mech, None)}
 
-        call get_pressure(density, temperature, mass_fractions, pressure)
+        call get_rate_temperature(temperature, rate_temperature)
+        %endif
+
+        call get_pressure(density, ${rate_temperature}, mass_fractions, pressure)
         omega_vt = 0.d0
         %for expr in bandit_mech.vt_energy_transfer_exprs:
-        omega_vt = omega_vt + ${cgm(expr)}
+        omega_vt = omega_vt + ${cgm(bandit_mech.at_rate_temperature(expr))}
         %endfor
 
     end subroutine get_vt_energy_transfer_source
@@ -874,6 +922,97 @@ contains
 
     end subroutine get_nasa_polynomial_vibrational_specific_heat
 
+    %if bandit_mech.cv_energy_transfer_expr is not None:
+    subroutine get_cv_energy_transfer_source_from_production_rates(&
+        & temperature, net_production_rates, omega_cv)
+
+        ! Chemistry-vibration (CV) transfer: the vibrational energy
+        ! species carry as they react.
+        GPU_ROUTINE(get_cv_energy_transfer_source_from_production_rates)
+
+        ${temperature_decl(real_type, bandit_mech)}
+        ${real_type}, intent(in), dimension(${bandit_mech.num_species}) :: &
+            net_production_rates
+        ${real_type}, intent(out) :: omega_cv
+
+        ${real_type}, dimension(${bandit_mech.num_species}) :: vibronic_energies
+        %if bandit_mech.rate_temperature_floor is not None:
+        ${rate_temperature_decl(real_type, bandit_mech, None)}
+
+        call get_rate_temperature(temperature, rate_temperature)
+        %endif
+
+        call get_nasa_polynomial_vibrational_energy(&
+            & ${rate_temperature}, vibronic_energies)
+        omega_cv = ${cgm(bandit_mech.cv_energy_transfer_expr)}
+
+    end subroutine get_cv_energy_transfer_source_from_production_rates
+
+    subroutine get_cv_energy_transfer_source(&
+        & density, temperature, mass_fractions, omega_cv)
+
+        GPU_ROUTINE(get_cv_energy_transfer_source)
+
+        ${real_type}, intent(in) :: density
+        ${temperature_decl(real_type, bandit_mech)}
+        ${real_type}, intent(in), dimension(${bandit_mech.num_species}) :: &
+            mass_fractions
+        ${real_type}, intent(out) :: omega_cv
+
+        ${real_type}, dimension(${bandit_mech.num_species}) :: net_production_rates
+
+        call get_net_production_rates(&
+            & density, temperature, mass_fractions, net_production_rates)
+        call get_cv_energy_transfer_source_from_production_rates(&
+            & temperature, net_production_rates, omega_cv)
+
+    end subroutine get_cv_energy_transfer_source
+
+    subroutine get_vibrational_energy_source_from_production_rates(&
+        & density, temperature, mass_fractions, net_production_rates, omega_v)
+
+        ! Vibrational energy source: VT relaxation plus CV transfer.
+        GPU_ROUTINE(get_vibrational_energy_source_from_production_rates)
+
+        ${real_type}, intent(in) :: density
+        ${temperature_decl(real_type, bandit_mech)}
+        ${real_type}, intent(in), dimension(${bandit_mech.num_species}) :: &
+            mass_fractions
+        ${real_type}, intent(in), dimension(${bandit_mech.num_species}) :: &
+            net_production_rates
+        ${real_type}, intent(out) :: omega_v
+
+        ${real_type} :: omega_vt, omega_cv
+
+        call get_vt_energy_transfer_source(&
+            & density, temperature, mass_fractions, omega_vt)
+        call get_cv_energy_transfer_source_from_production_rates(&
+            & temperature, net_production_rates, omega_cv)
+        omega_v = omega_vt + omega_cv
+
+    end subroutine get_vibrational_energy_source_from_production_rates
+
+    subroutine get_vibrational_energy_source(&
+        & density, temperature, mass_fractions, omega_v)
+
+        GPU_ROUTINE(get_vibrational_energy_source)
+
+        ${real_type}, intent(in) :: density
+        ${temperature_decl(real_type, bandit_mech)}
+        ${real_type}, intent(in), dimension(${bandit_mech.num_species}) :: &
+            mass_fractions
+        ${real_type}, intent(out) :: omega_v
+
+        ${real_type}, dimension(${bandit_mech.num_species}) :: net_production_rates
+
+        call get_net_production_rates(&
+            & density, temperature, mass_fractions, net_production_rates)
+        call get_vibrational_energy_source_from_production_rates(&
+            & density, temperature, mass_fractions, net_production_rates, omega_v)
+
+    end subroutine get_vibrational_energy_source
+
+    %endif
     %endif
     %if bandit_mech.has_transport():
 <%
@@ -1103,6 +1242,8 @@ class FortranBanditCodeGenerator(CodeGenerator):
             float_to_fortran=float_to_fortran,
             boltzmann=transport_boltzmann,
             temperature_decl=temperature_decl,
+            rate_temperature_decl=rate_temperature_decl,
+            rate_temperature=bandit_mech.rate_temperature_name,
             temperature_leading_term=temperature_leading_term,
 
             real_type=opts.scalar_type or "real(dp)",

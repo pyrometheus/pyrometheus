@@ -22,6 +22,10 @@ class PolynomialParameters:
     # ">" evaluates the lower interval at a break (Cantera), ">=" the
     # upper one (Plato); the fits need not be continuous there.
     break_comparison: str = ">"
+    # Outside [t_bounds[0], t_bounds[-1]], hold Cp at the nearest bound
+    # and continue h and s from it (Plato's clamp_to_range) instead of
+    # extrapolating the fit, whose 1/T and 1/T**2 terms diverge.
+    clamp_to_range: bool = False
 
 
 @dataclass
@@ -32,6 +36,10 @@ class NasaPoly:
 
     def __post_init__(self, poly_params: PolynomialParameters):
         self.expr = _nasa_poly_expr[self.variable](poly_params)
+        if poly_params.clamp_to_range:
+            self.expr = clamped_nasa_poly_expr(
+                self.variable, poly_params, self.expr
+            )
 
 
 @dataclass
@@ -300,6 +308,58 @@ _nasa_poly_expr = {
     "entropy": nasa_poly_entropy_expr,
     "gibbs": nasa_poly_gibbs_expr,
 }
+
+
+# {{{ continuation outside the fit range
+
+def _nasa_values_at(poly_params: PolynomialParameters, temperature: float):
+    """:returns: Cp/R, h/(R T) and s/R of the fit at *temperature*, as
+    numbers.
+    """
+    from pymbolic import evaluate
+    context = {"temperature": float(temperature), "log": np.log}
+    return [
+        float(evaluate(_nasa_poly_expr[variable](poly_params), context))
+        for variable in ("cp", "enthalpy", "entropy")
+    ]
+
+
+def _continued_nasa_expr(variable: str, poly_params: PolynomialParameters,
+                         bound: float) -> p.ExpressionNode:
+    """:returns: The non-dimensional property *variable* beyond *bound*,
+    with Cp held at its value there and h, s continued from it, as in
+    Plato's ``get_g_ov_RT_unit_mole`` and ``get_species_*``
+    (nasa_thermo_prop_species_mole.F90, nasa_thermo_utils_prop.F90).
+    """
+    cp_r, enthalpy_rt, entropy_r = _nasa_values_at(poly_params, bound)
+    enthalpy = (bound * enthalpy_rt + cp_r * (t - bound)) / t
+    entropy = entropy_r + cp_r * (log(t) - float(np.log(bound)))
+    return {
+        "cp": cp_r,
+        "enthalpy": enthalpy,
+        "entropy": entropy,
+        "gibbs": enthalpy - entropy,
+    }[variable]
+
+
+def clamped_nasa_poly_expr(variable: str, poly_params: PolynomialParameters,
+                           fit_expr: p.ExpressionNode) -> p.ExpressionNode:
+    """:returns: *fit_expr* inside the fit range, and its continuation
+    from the nearest bound outside it. Bounds belong to the fit, as in
+    Plato's ``clamp_to_range`` (nasa_thermo_utils.F90).
+    """
+    lower, upper = poly_params.t_bounds[0], poly_params.t_bounds[-1]
+    return p.If(
+        p.Comparison(t, "<", float(lower)),
+        _continued_nasa_expr(variable, poly_params, lower),
+        p.If(
+            p.Comparison(t, ">", float(upper)),
+            _continued_nasa_expr(variable, poly_params, upper),
+            fit_expr,
+        ),
+    )
+
+# }}}
 
 
 def make_species_nasa_thermo(poly_params: PolynomialParameters,

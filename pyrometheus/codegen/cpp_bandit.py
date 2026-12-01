@@ -419,18 +419,38 @@ struct ${name}
         return k_fwd;
     }
 
+    %if bandit_mech.rate_temperature_floor is not None:
+    // Kinetics reads every temperature raised to the floor below which
+    // its library stops evaluating rates.
+    static TemperatureT get_rate_temperature(TemperatureT const &temperature)
+    {
+        %if bandit_mech.num_temp == 1:
+        return ${cgm(bandit_mech.rate_temperature_exprs[0])};
+        %else:
+        TemperatureT rate_temperature;
+        %for k, expr in enumerate(bandit_mech.rate_temperature_exprs):
+        rate_temperature[${k}] = ${cgm(expr)};
+        %endfor
+        return rate_temperature;
+        %endif
+    }
+
+    %endif
     static ReactionsT get_net_rates_of_progress(
         [[maybe_unused]] TemperatureT const &temperature,
         [[maybe_unused]] SpeciesT const &concentrations)
     {
         %if bandit_mech.num_reactions:
+        %if bandit_mech.rate_temperature_floor is not None:
+        const TemperatureT rate_temperature = get_rate_temperature(temperature);
+        %endif
         const ReactionsT k_fwd =
-            get_fwd_rate_coefficients(temperature, concentrations);
-        const ReactionsT log_k_eq = get_equilibrium_constants(temperature);
+            get_fwd_rate_coefficients(${rate_temperature}, concentrations);
+        const ReactionsT log_k_eq = get_equilibrium_constants(${rate_temperature});
         %endif
         ReactionsT r_net;
         %for i, expr in enumerate(bandit_mech.mass_action_rates):
-        r_net[${i}] = ${cgm(expr)};
+        r_net[${i}] = ${cgm(bandit_mech.at_rate_temperature(expr))};
         %endfor
         return r_net;
     }
@@ -462,6 +482,10 @@ struct ${name}
         ScalarT density, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
     {
+        %if bandit_mech.rate_temperature_floor is not None:
+        [[maybe_unused]] const TemperatureT rate_temperature =
+            get_rate_temperature(temperature);
+        %endif
         JacobianT jacobian;
         %for i, row in enumerate(bandit_mech.species_production_rate_jacobian_exprs):
         %for j, entry in enumerate(row):
@@ -507,11 +531,14 @@ struct ${name}
         ScalarT density, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
     {
+        %if bandit_mech.rate_temperature_floor is not None:
+        const TemperatureT rate_temperature = get_rate_temperature(temperature);
+        %endif
         [[maybe_unused]] const ScalarT pressure = get_pressure(
-            density, temperature, mass_fractions);
+            density, ${rate_temperature}, mass_fractions);
         return 0.0
             %for expr in bandit_mech.vt_energy_transfer_exprs:
-            + ${cgm(expr)}
+            + ${cgm(bandit_mech.at_rate_temperature(expr))}
             %endfor
             ;
     }
@@ -551,6 +578,49 @@ struct ${name}
         return specific_heats;
     }
 
+    %if bandit_mech.cv_energy_transfer_expr is not None:
+    // Chemistry-vibration (CV) transfer: the vibrational energy species
+    // carry as they react.
+    static ScalarT get_cv_energy_transfer_source_from_production_rates(
+        TemperatureT const &temperature, SpeciesT const &net_production_rates)
+    {
+        %if bandit_mech.rate_temperature_floor is not None:
+        const TemperatureT rate_temperature = get_rate_temperature(temperature);
+        %endif
+        const SpeciesT vibronic_energies =
+            get_nasa_polynomial_vibrational_energy(${rate_temperature});
+        return ${cgm(bandit_mech.cv_energy_transfer_expr)};
+    }
+
+    static ScalarT get_cv_energy_transfer_source(
+        ScalarT density, TemperatureT const &temperature,
+        SpeciesT const &mass_fractions)
+    {
+        return get_cv_energy_transfer_source_from_production_rates(
+            temperature,
+            get_net_production_rates(density, temperature, mass_fractions));
+    }
+
+    // Vibrational energy source: VT relaxation plus CV transfer.
+    static ScalarT get_vibrational_energy_source_from_production_rates(
+        ScalarT density, TemperatureT const &temperature,
+        SpeciesT const &mass_fractions, SpeciesT const &net_production_rates)
+    {
+        return get_vt_energy_transfer_source(density, temperature, mass_fractions)
+            + get_cv_energy_transfer_source_from_production_rates(
+                temperature, net_production_rates);
+    }
+
+    static ScalarT get_vibrational_energy_source(
+        ScalarT density, TemperatureT const &temperature,
+        SpeciesT const &mass_fractions)
+    {
+        return get_vibrational_energy_source_from_production_rates(
+            density, temperature, mass_fractions,
+            get_net_production_rates(density, temperature, mass_fractions));
+    }
+
+    %endif
     %endif
     %if bandit_mech.has_transport():
 <%
@@ -708,6 +778,7 @@ class CppBanditCodeGenerator(CodeGenerator):
             bandit_mech=bandit_mech,
             opts=opts,
             cgm=CppExpressionMapper(),
+            rate_temperature=bandit_mech.rate_temperature_name,
             str_np=str_np,
             float_to_cpp=float_to_cpp,
             boltzmann=transport_boltzmann,

@@ -78,11 +78,16 @@ def jac_fort(tmp_path_factory):
     return getattr(module, fortran_module_name)
 
 
+# (Th, Tv): above Plato's 350 K rate floor, below it, and with one
+# temperature on either side of it.
 @requires_fortran_toolchain
+@pytest.mark.parametrize("state", [
+    (8000.0, 4000.0), (200.0, 100.0), (2000.0, 100.0), (300.0, 2000.0),
+])
 def test_fortran_net_production_rates_jacobian_matches_finite_difference(
-        jac_fort):
+        jac_fort, state):
     density = 0.05
-    temperature = np.array([8000.0, 4000.0])
+    temperature = np.array(state)
     mass_fractions = np.array([0.05, 0.05, 0.4, 0.1, 0.4])
 
     jacobian = jac_fort.get_net_production_rates_jacobian(

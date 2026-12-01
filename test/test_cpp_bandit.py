@@ -190,6 +190,14 @@ states = [
 ]
 
 
+# Plato raises temperatures below 350 K to it before evaluating kinetics,
+# and continues its NASA fits linearly outside 200 K to 20000 K.
+extreme_states = [
+    (50.0, 50.0, 50.0), (300.0, 100.0, 300.0), (2000.0, 100.0, 2000.0),
+    (25000.0, 25000.0, 25000.0), (25000.0, 10000.0, 25000.0),
+]
+
+
 def state_id(state):
     return "-".join(map(str, map(int, state)))
 
@@ -225,10 +233,13 @@ shared_functions = [
     "get_mixture_specific_heat_cv_mass", "get_mixture_enthalpy_mass",
     "get_mixture_internal_energy_mass", "get_equilibrium_constants",
     "get_fwd_rate_coefficients", "get_net_rates_of_progress",
-    "get_net_production_rates",
+    "get_net_production_rates", "get_rate_temperature",
     "get_species_vibrational_energies",
     "get_species_vibrational_specific_heats",
     "get_pressure_relaxation_times", "get_vt_energy_transfer_source",
+    "get_cv_energy_transfer_source", "get_vibrational_energy_source",
+    "get_cv_energy_transfer_source_from_production_rates",
+    "get_vibrational_energy_source_from_production_rates",
     "get_translational_rotational_energy",
     "get_nasa_polynomial_vibrational_energy",
     "get_nasa_polynomial_vibrational_specific_heat",
@@ -239,10 +250,16 @@ shared_functions = [
 
 # The NASA vibrational split subtracts the translational-rotational
 # energy from the full NASA energy. For the electron both are ~1e11 J/kg
-# and the remainder ~0, so round-off is judged against the terms.
+# and the remainder ~0, so round-off is judged against the terms. The CV
+# source sums species terms that partly cancel, and at the 350 K rate
+# floor C++ and Python differ by up to ~8e-12 of the sum.
 cancellation_rtol = {
     "get_nasa_polynomial_vibrational_energy": 1e-10,
     "get_nasa_polynomial_vibrational_specific_heat": 1e-10,
+    "get_cv_energy_transfer_source": 1e-10,
+    "get_vibrational_energy_source": 1e-10,
+    "get_cv_energy_transfer_source_from_production_rates": 1e-10,
+    "get_vibrational_energy_source_from_production_rates": 1e-10,
 }
 
 
@@ -254,6 +271,8 @@ def call_arguments(case, function, state, mass_fractions):
         "mass_fractions": mass_fractions,
         "pressure": 1e5,
         "concentrations": case.gas.get_concentrations(density, mass_fractions),
+        "net_production_rates": case.gas.get_net_production_rates(
+            density, case.temperature(state), mass_fractions),
     }
     names = inspect.signature(getattr(case.gas, function)).parameters
     return [values[name] for name in names]
@@ -271,6 +290,23 @@ def test_cpp_matches_generated_python(case, function, state):
     expected = np.asarray(getattr(case.gas, function)(*arguments), dtype=float)
     actual = np.asarray(getattr(case.cpp, function)(*arguments))
     assert actual.shape == expected.shape
+    rtol = cancellation_rtol.get(function, 1e-12)
+    np.testing.assert_allclose(
+        actual, expected, rtol=rtol, atol=rtol * np.abs(expected).max()
+    )
+
+
+@pytest.mark.parametrize("state", extreme_states, ids=state_id)
+@pytest.mark.parametrize("function", shared_functions)
+def test_cpp_matches_generated_python_at_extreme_temperatures(
+        case, function, state):
+    require(case, library="plato")
+    if not hasattr(case.gas, function):
+        pytest.skip(f"{case.spec.label} does not generate {function}")
+    arguments = call_arguments(case, function, state, case.mass_fractions())
+    expected = np.asarray(getattr(case.gas, function)(*arguments), dtype=float)
+    actual = np.asarray(getattr(case.cpp, function)(*arguments))
+    assert np.all(np.isfinite(actual))
     rtol = cancellation_rtol.get(function, 1e-12)
     np.testing.assert_allclose(
         actual, expected, rtol=rtol, atol=rtol * np.abs(expected).max()
@@ -317,10 +353,22 @@ def test_cpp_temperature_inversion_round_trips(case, do_energy):
     ) == pytest.approx(temperature, rel=1e-9)
 
 
-def test_cpp_jacobian_matches_finite_difference(case):
+@pytest.mark.parametrize(
+    "which", ["last", "cold", "low_vibrational", "low_heavy", "hot"])
+def test_cpp_jacobian_matches_finite_difference(case, which):
     if not case.spec.jacobian:
         pytest.skip("the Jacobian is generated for a subset of cases")
-    state = states_for(case)[-1]
+    if which != "last" and case.spec.library != "plato":
+        pytest.skip("checks Plato's rate floor and fit range")
+    state = {
+        "last": states_for(case)[-1],
+        # Below the rate floor the temperature columns vanish.
+        "cold": (200.0, 100.0, 200.0),
+        # One temperature below the floor and the other above it.
+        "low_vibrational": (2000.0, 100.0, 2000.0),
+        "low_heavy": (300.0, 2000.0, 300.0),
+        "hot": extreme_states[-1],
+    }[which]
     density = 5e-2
     temperature = np.atleast_1d(case.temperature(state)).astype(float)
     mass_fractions = case.mass_fractions()
@@ -338,6 +386,7 @@ def test_cpp_jacobian_matches_finite_difference(case):
         density, case.temperature(state), mass_fractions
     ))
     assert jacobian.shape == (case.mech.num_species, variables.size)
+    rate_scale = np.abs(production_rates(variables)).max()
     for column, value in enumerate(variables):
         step = 1e-6 * value
         forward, backward = variables.copy(), variables.copy()
@@ -348,7 +397,10 @@ def test_cpp_jacobian_matches_finite_difference(case):
         ) / (2 * step)
         np.testing.assert_allclose(
             jacobian[:, column], finite_difference, rtol=1e-5,
-            atol=1e-5 * np.abs(finite_difference).max() + 1e-300,
+            # A difference below the round-off of the rates themselves
+            # comes out as zero.
+            atol=1e-5 * np.abs(finite_difference).max()
+            + 1e-14 * rate_scale / step + 1e-300,
             err_msg=f"column {column}"
         )
 
@@ -507,6 +559,43 @@ def test_cpp_production_rates_match_plato(case, state):
     np.testing.assert_allclose(
         actual, expected, rtol=1e-10, atol=1e-10 * np.abs(expected).max()
     )
+
+
+@pytest.mark.parametrize("state", extreme_states, ids=state_id)
+def test_cpp_production_rates_at_extreme_temperatures_match_plato(
+        case, state):
+    require(case, library="plato", ionized=False)
+    density = 5e-2
+    temperature = case.temperature(state)
+    mass_fractions = case.mass_fractions()
+    expected = plato_oracle(case).get_production_rates(
+        density * mass_fractions, np.atleast_1d(temperature)
+    )
+    actual = np.asarray(case.cpp.get_net_production_rates(
+        density, temperature, mass_fractions)) * case.cpp.molecular_weights
+    np.testing.assert_allclose(
+        actual, expected, rtol=1e-10, atol=1e-10 * np.abs(expected).max()
+    )
+
+
+@pytest.mark.parametrize("state", states[2:] + extreme_states, ids=state_id)
+def test_cpp_vibrational_energy_source_matches_plato(case, state):
+    # Plato's Tv-equation source is VT plus CV for neutral mixtures
+    # (kinetics_source.F90, get_source_mt_sts).
+    require(case, library="plato", ionized=False)
+    if not hasattr(case.cpp, "get_vibrational_energy_source"):
+        pytest.skip("no vibrational energy source in this case")
+    density = 5e-2
+    temperature = case.temperature(state)
+    mass_fractions = case.mass_fractions()
+    expected = plato_cassette.plato_source_terms(
+        plato_oracle(case), density * mass_fractions, temperature
+    )[case.mech.num_species + 1]
+    actual = case.cpp.get_vibrational_energy_source(
+        density, temperature, mass_fractions)
+    cv = case.cpp.get_cv_energy_transfer_source(
+        density, temperature, mass_fractions)
+    assert actual == pytest.approx(expected, rel=2e-8, abs=1e-9 * abs(cv))
 
 
 @pytest.mark.parametrize("heavy", [500.0, 8000.0, 20000.0])

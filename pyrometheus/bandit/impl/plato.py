@@ -34,6 +34,33 @@ from pyrometheus.bandit.chem_expr.thermo import (
 # of formation).
 standard_reference_temperature = 298.15
 
+# Plato's TMIN_RATE_DEF (utils_constants.F90) [K].
+default_rate_temperature_floor = 350.0
+
+
+def mixture_rate_temperature_floor(plato_db_path, mixture):
+    """:returns: The ``TMIN_RATE`` that the mixture file of *mixture* in
+    Plato's database sets, or Plato's default when it sets none or the
+    database is not at hand (a recording of Plato needs none). Read as
+    Plato's parser does (utils_file_parse.F90): ``KEY = value`` lines,
+    ``#`` starting a comment, Fortran ``d`` exponents.
+    """
+    import os
+    import pathlib
+    if plato_db_path is None:
+        plato_db_path = os.environ.get("PLATO_DB")
+    if plato_db_path is None:
+        return default_rate_temperature_floor
+    path = pathlib.Path(plato_db_path) / "mixture" / mixture
+    if not path.is_file():
+        return default_rate_temperature_floor
+    for line in path.read_text().splitlines():
+        key, equals, value = line.split("#", 1)[0].partition("=")
+        if equals and key.strip() == "TMIN_RATE":
+            return float(value.strip().lower().replace("d", "e"))
+    return default_rate_temperature_floor
+
+
 # {{{ Map reaction type from human-readable to plato naming convention
 
 _reaction_dict = {
@@ -104,6 +131,26 @@ class Plato(BaseNamespace):
 
 
 class PlatoMechanism(BaseMechanism):
+    """
+    .. attribute:: clamp_thermo_to_fit_range
+
+        Whether the NASA functions hold Cp at the nearest fit bound outside
+        the fit range and continue h and s from it, as Plato does since
+        its clamp-and-extrapolate change (``clamp_to_range``,
+        nasa_thermo_utils.F90). Plato's Python interface does not report
+        it, so it is set here.
+
+    .. attribute:: rate_temperature_floor
+
+        Plato's ``Tmin_rate``: get_source raises every temperature to it
+        before it evaluates rates, equilibrium constants, the pressure and
+        the energy transfer terms (kinetics_source.F90, get_source_mt_sts).
+        A mixture file may set it with ``TMIN_RATE``
+        (thermo_initialize.F90). Plato's Python interface cannot report
+        it, so unless it is passed it is read from the mixture file in the
+        database, and is otherwise Plato's ``TMIN_RATE_DEF``
+        (utils_constants.F90).
+    """
 
     def __init__(self,
                  mixture,
@@ -111,8 +158,15 @@ class PlatoMechanism(BaseMechanism):
                  transfer,
                  plato_db_path,
                  pyro_np=np,
-                 hardcode_params=True):
+                 hardcode_params=True,
+                 clamp_thermo_to_fit_range=True,
+                 rate_temperature_floor=None):
         self.hardcode_params = hardcode_params
+        self.clamp_thermo_to_fit_range = clamp_thermo_to_fit_range
+        if rate_temperature_floor is None:
+            rate_temperature_floor = mixture_rate_temperature_floor(
+                plato_db_path, mixture)
+        self.rate_temperature_floor = rate_temperature_floor
         self.namespace = Plato(mixture, reaction_set, transfer, plato_db_path)
         self.nonequil_thermo = self.namespace.nonequil_thermo
         self._build_reaction_list()
@@ -418,6 +472,7 @@ class PlatoMechanism(BaseMechanism):
             t_bounds=t_bounds,
             coeffs=coeffs,
             break_comparison=">=",
+            clamp_to_range=self.clamp_thermo_to_fit_range,
         )
 
     def reaction(self, reaction_index: int) -> Dict:
@@ -671,6 +726,42 @@ class PlatoMechanism(BaseMechanism):
             vibrational_energy_at_heavy_temperature,
             vibrational_energy_at_vib_temperature,
             mean_relaxation_rate,
+        )
+
+    def has_charged_species(self) -> bool:
+        """:returns: Whether the mixture holds electrons or ions, which
+        Plato names ``em`` and with a trailing ``p``.
+        """
+        return any(
+            name == "em" or name.endswith("p") for name in self.species_names
+        )
+
+    def make_cv_energy_transfer_expr(self):
+        """:returns: Plato's CV term in its NASA build, sum over heavy
+        species of omega_s e_vib,s(Tv), with omega_s the mass production
+        rate and e_vib,s the NASA vibronic energy at the rate temperature
+        (add_Omega_CVE, nasa_thermo_utils_source.F90, called from
+        transfer_cv.F90 and kinetics_source.F90). Plato's build without
+        NASA polynomials sums over molecules only, with harmonic-oscillator
+        energies (transfer_cv.F90), which this adapter does not generate:
+        it reads NASA polynomials in every build.
+
+        Not generated for mixtures with charged species: the term carries
+        the production rates, and bandit's ionized kinetics is not yet
+        Plato's (electron-impact reactions lose the electron).
+        """
+        # TODO: generate it for ionized mixtures once their kinetics
+        # matches Plato.
+        if not self.namespace.cv_active or self.has_charged_species():
+            return None
+        net_production_rates = Variable("net_production_rates")
+        vibronic_energies = Variable("vibronic_energies")
+        return sum(
+            self.molecular_weights[species_index]
+            * net_production_rates[species_index]
+            * vibronic_energies[species_index]
+            for species_index in range(
+                self.namespace.n_e, self.num_species)
         )
 
     def make_translational_rotational_energy_expr(

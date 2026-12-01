@@ -245,6 +245,10 @@ states = equilibrium_states + nonequilibrium_states
 
 # Crosses both NASA-9 interval breaks (1000 K, 6000 K) from either side.
 nasa_temperatures = [300.0, 999.0, 1001.0, 3000.0, 5999.0, 6001.0, 18000.0]
+# Outside the fits (200 K to 20000 K for air5, 298.15 K for the ions and
+# the electron of air11), where Plato holds Cp at the bound and continues
+# h and s from it (nasa_thermo_utils.F90, clamp_to_range).
+out_of_range_temperatures = [50.0, 150.0, 25000.0, 40000.0]
 densities = [1e-3, 5e-2]
 composition_names = ["molecular", "dissociated", "atomic", "ionized"]
 
@@ -445,6 +449,78 @@ def test_species_internal_energies_match_plato(case, temperature):
     )
 
 
+@block("thermo")
+@pytest.mark.parametrize("temperature", out_of_range_temperatures)
+def test_species_thermo_outside_the_fits_matches_plato(case, temperature):
+    require(case, plato_thermo=True)
+    gas = case.gas
+    specific_gas_constant = gas.gas_constant / gas.molecular_weights
+    uniform = uniform_temperature(case, temperature)
+    np.testing.assert_allclose(
+        gas.get_species_enthalpies_rt(uniform)
+        * specific_gas_constant * temperature,
+        case.oracle.get_species_enthalpy(temperature), rtol=1e-12
+    )
+    pressure = 1e5
+    entropy = specific_gas_constant * (
+        species_entropies_r(case, temperature)
+        - np.log(pressure / case.mech.namespace.ref_pressure)
+    )
+    np.testing.assert_allclose(
+        entropy, case.oracle.get_species_entropy(temperature, pressure),
+        rtol=1e-12
+    )
+
+
+@block("thermo")
+@pytest.mark.parametrize("temperature", out_of_range_temperatures)
+def test_species_heat_capacities_and_energies_outside_the_fits(
+        case, temperature):
+    require(case, multi_temperature=False)
+    gas = case.gas
+    specific_gas_constant = gas.gas_constant / gas.molecular_weights
+    np.testing.assert_allclose(
+        gas.get_species_specific_heats_cp_r(temperature)
+        * specific_gas_constant,
+        case.oracle.get_species_cp(temperature), rtol=1e-12
+    )
+    np.testing.assert_allclose(
+        gas.get_species_internal_energies_rt(temperature)
+        * specific_gas_constant * temperature,
+        case.oracle.get_species_energy(np.array([temperature])),
+        rtol=1e-12
+    )
+
+
+@block("thermo")
+@pytest.mark.parametrize("temperature", out_of_range_temperatures)
+def test_gibbs_energies_outside_the_fits_follow_enthalpy_and_entropy(
+        case, temperature):
+    # The equilibrium constants read these; Plato forms g/RT outside the
+    # fits as h/RT - s/R from the continued h and s
+    # (nasa_thermo_prop_species_mole.F90, get_g_ov_RT_unit_mole).
+    gas = case.gas
+    uniform = uniform_temperature(case, temperature)
+    np.testing.assert_allclose(
+        gas.get_species_gibbs_rt(uniform),
+        gas.get_species_enthalpies_rt(uniform)
+        - species_entropies_r(case, temperature),
+        rtol=1e-13, atol=1e-12
+    )
+
+
+def species_entropies_r(case, temperature):
+    from pymbolic import evaluate
+    context = {
+        "temperature": uniform_temperature(case, temperature),
+        "log": np.log, "exp": np.exp,
+    }
+    return np.array([
+        evaluate(thermo.entropy_poly.expr, context)
+        for thermo in case.mech.species_nasa_thermo_polynomials
+    ])
+
+
 def plato_mixture_properties(oracle, temperature, mass_fractions):
     cp = oracle.get_species_cp(temperature)
     return {
@@ -509,6 +585,49 @@ def test_split_species_energies_match_plato(case, state):
     )
     np.testing.assert_allclose(
         energy, case.oracle.get_species_energy(temperature), rtol=1e-12
+    )
+
+
+@block("energy_split")
+@pytest.mark.parametrize("state", [
+    (50.0, 50.0, 50.0), (300.0, 150.0, 300.0),
+    (25000.0, 25000.0, 25000.0), (25000.0, 8000.0, 25000.0),
+    (9000.0, 30000.0, 9000.0),
+])
+def test_split_species_energies_outside_the_fits_match_plato(case, state):
+    require(case, multi_temperature=True, plato_thermo=True)
+    temperature = case.temperature(state)
+    energy = (
+        case.gas.get_translational_rotational_energy(temperature)
+        + case.gas.get_nasa_polynomial_vibrational_energy(temperature)
+    )
+    np.testing.assert_allclose(
+        energy, case.oracle.get_species_energy(temperature), rtol=1e-12
+    )
+
+
+@block("electron_heat_capacity")
+@pytest.mark.parametrize("vibrational", [100.0, 25000.0])
+def test_vibrational_specific_heats_outside_the_fits_match_plato(
+        case, vibrational):
+    # Linear in Tv outside the fits, so a one-sided slope is exact.
+    require(case, multi_temperature=True, plato_thermo=True)
+    step = 1e-2 * vibrational
+    inward = -step if vibrational > 1000.0 else step
+
+    def plato_energy(tv):
+        return case.oracle.get_species_energy(
+            case.temperature((5000.0, tv, tv))
+        )
+
+    slope = (
+        plato_energy(vibrational + inward) - plato_energy(vibrational)
+    ) / inward
+    np.testing.assert_allclose(
+        case.gas.get_nasa_polynomial_vibrational_specific_heat(
+            case.temperature((5000.0, vibrational, vibrational))
+        ),
+        slope, rtol=1e-6, atol=1e-9 * np.abs(slope).max()
     )
 
 
@@ -808,6 +927,46 @@ def test_net_production_rates_match_plato(case, state, composition, density):
     )
 
 
+# Below Plato's rate floor, Tmin_rate = 350 K (TMIN_RATE_DEF in
+# utils_constants.F90), and above the NASA fits. Plato raises every
+# temperature to the floor before it evaluates rates, equilibrium
+# constants and energy transfer (kinetics_source.F90, get_source_mt_sts).
+cold_states = [
+    (50.0, 50.0, 50.0), (200.0, 200.0, 200.0), (300.0, 300.0, 300.0),
+    (300.0, 50.0, 300.0), (2000.0, 100.0, 2000.0), (100.0, 3000.0, 100.0),
+]
+hot_states = [(25000.0, 25000.0, 25000.0), (25000.0, 10000.0, 25000.0)]
+
+
+@block("kinetics")
+@pytest.mark.parametrize("composition", composition_names)
+@pytest.mark.parametrize("state", cold_states + hot_states)
+def test_net_production_rates_at_extreme_temperatures_match_plato(
+        case, state, composition):
+    temperature = case.temperature(state)
+    mass_fractions = mass_fractions_for(case, composition)
+    density = 5e-2
+    expected = plato_source_terms(
+        case.oracle, density * mass_fractions, temperature
+    )[:case.mech.num_species]
+    actual = case.gas.get_net_production_rates(
+        density, temperature, mass_fractions
+    ) * case.gas.molecular_weights
+    assert np.all(np.isfinite(actual))
+    np.testing.assert_allclose(
+        actual, expected, rtol=1e-10, atol=1e-10 * np.abs(expected).max()
+    )
+
+
+def test_rate_temperature_floor_is_plato_default(case):
+    assert case.mech.rate_temperature_floor == 350.0
+    floored = case.gas.get_rate_temperature(case.temperature((50.0,) * 3))
+    np.testing.assert_array_equal(floored, case.temperature((350.0,) * 3))
+    unchanged = case.temperature((400.0, 9000.0, 351.0))
+    np.testing.assert_array_equal(
+        case.gas.get_rate_temperature(unchanged), unchanged)
+
+
 @block("kinetics")
 def test_net_production_rates_conserve_mass(case):
     mass_fractions = mass_fractions_for(case, "dissociated")
@@ -838,12 +997,17 @@ def test_pressure_relaxation_times_match_plato(case, heavy):
     )
 
 
-def plato_vibrational_source(case, density, temperature, mass_fractions):
+def plato_vibrational_source(case, density, temperature, mass_fractions,
+                             plato_temperature=None):
     """Split Plato's Tv-equation source into its Landau-Teller (VT) part
     and its chemistry-vibration (CV) part, sum_s omega_s e_vib,s(Tv).
+    Plato is asked at *plato_temperature* when given, and the CV part is
+    evaluated at *temperature*.
     """
+    if plato_temperature is None:
+        plato_temperature = temperature
     omega = plato_source_terms(
-        case.oracle, density * mass_fractions, temperature
+        case.oracle, density * mass_fractions, plato_temperature
     )
     num_species = case.mech.num_species
     chemistry_vibration = np.sum(
@@ -872,6 +1036,34 @@ def test_vt_energy_transfer_matches_plato(case, state, composition):
     )
 
 
+@block("energy_exchange")
+@pytest.mark.parametrize("composition", composition_names)
+@pytest.mark.parametrize("state", cold_states)
+def test_vt_energy_transfer_below_rate_floor_matches_plato(
+        case, state, composition):
+    require(case, multi_temperature=True, vt=True)
+    if case.spec.is_ionized:
+        # Plato's Tv source for air11 also carries the energy of
+        # electron-impact reactions (omega_ee, kinetics_source.F90:381-433),
+        # which bandit does not generate and which near the floor is no
+        # longer negligible against VT.
+        pytest.skip("Plato's Tv source carries electron-impact energy")
+    temperature = case.temperature(state)
+    mass_fractions = mass_fractions_for(case, composition)
+    total, chemistry_vibration = plato_vibrational_source(
+        case, 5e-2, case.gas.get_rate_temperature(temperature),
+        mass_fractions, temperature
+    )
+    actual = case.gas.get_vt_energy_transfer_source(
+        5e-2, temperature, mass_fractions
+    )
+    assert np.isfinite(actual)
+    assert actual == pytest.approx(
+        total - chemistry_vibration,
+        rel=relaxation_time_rtol, abs=1e-10 * abs(chemistry_vibration)
+    )
+
+
 @block("kinetics", "energy_exchange")
 @pytest.mark.parametrize("composition", composition_names)
 @pytest.mark.parametrize("state", nonequilibrium_states)
@@ -891,6 +1083,119 @@ def test_vibrational_energy_source_matches_plato(case, state, composition):
         * gas.get_nasa_polynomial_vibrational_energy(temperature)
     )
     assert actual == pytest.approx(total, rel=relaxation_time_rtol)
+
+
+def plato_chemistry_vibration_terms(case, density, temperature,
+                                    mass_fractions):
+    """:returns: Plato's Tv-equation source and the per-species terms of
+    its chemistry-vibration (CV) part, omega_s e_vib,s(Tv) over heavy
+    species (add_Omega_CVE, nasa_thermo_utils_source.F90), with Tv raised
+    to the rate floor as get_source does.
+    """
+    omega = plato_source_terms(
+        case.oracle, density * mass_fractions, temperature
+    )
+    num_species = case.mech.num_species
+    heavy = [
+        species_index for species_index in range(num_species)
+        if species_class(case, species_index) != "electron"
+    ]
+    vibronic_energy = case.gas.get_nasa_polynomial_vibrational_energy(
+        case.gas.get_rate_temperature(temperature)
+    )
+    return omega[num_species + 1], omega[heavy] * vibronic_energy[heavy]
+
+
+def require_neutral_kinetics(case):
+    # Bandit's ionized kinetics is a known gap (see known_gaps), and the
+    # CV term carries the production rates.
+    if case.spec.is_ionized:
+        pytest.skip("bandit's ionized kinetics is a known gap")
+
+
+@block("energy_exchange")
+@pytest.mark.parametrize("composition", composition_names)
+@pytest.mark.parametrize("state",
+                         nonequilibrium_states + cold_states + hot_states)
+def test_cv_energy_transfer_matches_plato(case, state, composition):
+    require(case, multi_temperature=True, vt=True)
+    require_neutral_kinetics(case)
+    temperature = case.temperature(state)
+    mass_fractions = mass_fractions_for(case, composition)
+    _, terms = plato_chemistry_vibration_terms(
+        case, 5e-2, temperature, mass_fractions
+    )
+    actual = case.gas.get_cv_energy_transfer_source(
+        5e-2, temperature, mass_fractions
+    )
+    assert np.isfinite(actual)
+    assert actual == pytest.approx(
+        np.sum(terms), rel=1e-9, abs=1e-9 * np.abs(terms).max()
+    )
+
+
+@block("energy_exchange")
+@pytest.mark.parametrize("composition", composition_names)
+@pytest.mark.parametrize("state",
+                         nonequilibrium_states + cold_states + hot_states)
+def test_vibrational_energy_source_is_plato_tv_source(
+        case, state, composition):
+    require(case, multi_temperature=True, vt=True)
+    require_neutral_kinetics(case)
+    temperature = case.temperature(state)
+    mass_fractions = mass_fractions_for(case, composition)
+    total, terms = plato_chemistry_vibration_terms(
+        case, 5e-2, temperature, mass_fractions
+    )
+    gas = case.gas
+    actual = gas.get_vibrational_energy_source(
+        5e-2, temperature, mass_fractions
+    )
+    assert actual == pytest.approx(
+        gas.get_vt_energy_transfer_source(5e-2, temperature, mass_fractions)
+        + gas.get_cv_energy_transfer_source(
+            5e-2, temperature, mass_fractions),
+        rel=1e-15
+    )
+    assert actual == pytest.approx(
+        total, rel=relaxation_time_rtol, abs=1e-9 * np.abs(terms).max()
+    )
+
+
+cv_functions = [
+    "get_cv_energy_transfer_source",
+    "get_cv_energy_transfer_source_from_production_rates",
+    "get_vibrational_energy_source",
+    "get_vibrational_energy_source_from_production_rates",
+]
+
+
+def test_cv_energy_transfer_follows_plato_flag(case):
+    generated = [hasattr(case.gas, name) for name in cv_functions]
+    if case.num_temp == 1 or case.spec.is_ionized:
+        # Ionized mixtures wait for bandit's ionized kinetics to match
+        # Plato's, which the CV term carries.
+        assert not any(generated)
+    else:
+        assert generated == [case.oracle.cv_active] * len(cv_functions)
+
+
+@block("energy_exchange")
+@pytest.mark.parametrize("state", nonequilibrium_states + cold_states)
+def test_sources_from_given_production_rates_match(case, state):
+    require(case, multi_temperature=True, vt=True)
+    require_neutral_kinetics(case)
+    gas = case.gas
+    temperature = case.temperature(state)
+    mass_fractions = mass_fractions_for(case, "dissociated")
+    net_production_rates = gas.get_net_production_rates(
+        5e-2, temperature, mass_fractions)
+    assert gas.get_cv_energy_transfer_source_from_production_rates(
+        temperature, net_production_rates
+    ) == gas.get_cv_energy_transfer_source(5e-2, temperature, mass_fractions)
+    assert gas.get_vibrational_energy_source_from_production_rates(
+        5e-2, temperature, mass_fractions, net_production_rates
+    ) == gas.get_vibrational_energy_source(5e-2, temperature, mass_fractions)
 
 
 @block("relaxation_times")

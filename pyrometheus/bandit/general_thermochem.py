@@ -71,6 +71,14 @@ class BaseMechanism:
     pair_collision_integrals: List[List[PairCollisionIntegrals]] = None
     mixture_transport: MixtureTransport = None
     mole_fraction_tolerance: float = 0.0
+    # Lowest temperature [K] at which rates, equilibrium constants and
+    # energy transfer are evaluated; colder temperatures are raised to it.
+    # None leaves them unbounded.
+    rate_temperature_floor: float = None
+    # Chemistry-vibration (CV) energy transfer to the vibrational energy
+    # equation, in the staged ``net_production_rates`` and
+    # ``vibronic_energies``; None when the mechanism has no CV term.
+    cv_energy_transfer_expr: p.ExpressionNode = None
 
     # Composing the full chemistry graph and differentiating it (see
     # make_species_production_rate_jacobian) gets slower than the staged
@@ -145,6 +153,45 @@ class BaseMechanism:
             )
             for temperature, members in groups.items()
         )
+
+    def _temperature_components(self):
+        """:returns: Each temperature as the generated code reads it."""
+        if self.num_temp == 1:
+            return [p.Variable("temperature")]
+        return [p.Variable("temperature")[k] for k in range(self.num_temp)]
+
+    @property
+    def rate_temperature_exprs(self):
+        """:returns: Each temperature raised to
+            :attr:`rate_temperature_floor`, in the order the generated
+            code holds them, or *None* without a floor.
+        """
+        if self.rate_temperature_floor is None:
+            return None
+        floor = float(self.rate_temperature_floor)
+        return [
+            p.If(p.Comparison(temperature, "<", floor), floor, temperature)
+            for temperature in self._temperature_components()
+        ]
+
+    def at_rate_temperature(self, expr):
+        """:returns: *expr* reading the floored temperatures that
+            generated code holds in ``rate_temperature``, or *expr*
+            itself without a floor.
+        """
+        if self.rate_temperature_floor is None:
+            return expr
+        from pymbolic import substitute
+        return substitute(
+            expr, {p.Variable("temperature"): p.Variable("rate_temperature")}
+        )
+
+    @property
+    def rate_temperature_name(self):
+        """:returns: The name generated kinetics passes temperatures by."""
+        if self.rate_temperature_floor is None:
+            return "temperature"
+        return "rate_temperature"
 
     @property
     def num_vt_molecules(self):
@@ -249,6 +296,15 @@ class BaseMechanism:
         :class:`pymbolic.primitives.ExpressionNode`.
         """
         raise NotImplementedError
+
+    def make_cv_energy_transfer_expr(self):
+        """:return: The chemistry-vibration (CV) energy transfer: the
+        vibrational energy species carry as they are produced or
+        destroyed, in terms of the staged ``net_production_rates``
+        [kmol/(m^3 s)] and ``vibronic_energies`` [J/kg], or *None* for a
+        mechanism without the term.
+        """
+        return None
 
     @property
     def translational_rotational_specific_heat_cv(self):
@@ -426,6 +482,9 @@ class BaseMechanism:
                 )
             self.make_vt_transfer()
             self.make_nasa_polynomial_vibrational_thermo()
+            self.cv_energy_transfer_expr = (
+                self.make_cv_energy_transfer_expr()
+            )
 
     def make_nasa_polynomial_vibrational_thermo(self):
         """Loop over species to build their translational-rotational and
@@ -543,11 +602,15 @@ class BaseMechanism:
             log_k_eq[j]: substitute(self.equil_constants[j], gibbs_subst)
             for j in range(self.num_reactions)
         })
+        # Generated kinetics reads floored temperatures. Every temperature
+        # in a rate of progress is a kinetic one, so with a floor they all
+        # become ``rate_temperature``, which the Jacobian differentiates
+        # once and chains to ``temperature``.
         r_net_subst = {
-            r_net[j]: substitute(
+            r_net[j]: self.at_rate_temperature(substitute(
                 substitute(self.mass_action_rates[j], rate_subst),
                 conc_subst
-            )
+            ))
             for j in range(self.num_reactions)
         }
 
@@ -641,11 +704,33 @@ class BaseMechanism:
         from pyrometheus.bandit.chem_expr.jacobian import jacobian_row
 
         composed = self._compose_species_production_rate_graph()
-        wrt_vars = self._species_production_rate_jacobian_wrt_vars()
+        wrt_vars = [
+            self.at_rate_temperature(var)
+            for var in self._species_production_rate_jacobian_wrt_vars()
+        ]
+        rows = [jacobian_row(w_dot_i, wrt_vars) for w_dot_i in composed]
+        if self.rate_temperature_floor is not None:
+            rows = [self._chain_rate_temperature(row) for row in rows]
         self.species_production_rate_jacobian_exprs = np.array(
-            [jacobian_row(w_dot_i, wrt_vars) for w_dot_i in composed],
-            dtype=object,
+            rows, dtype=object,
         )
+
+    def _chain_rate_temperature(self, row):
+        """:returns: *row*, differentiated with respect to
+        ``rate_temperature``, turned into derivatives with respect to
+        ``temperature``: each floored temperature has slope 1 above the
+        floor and 0 below it.
+        """
+        floor = float(self.rate_temperature_floor)
+        chained = list(row)
+        for k, temperature in enumerate(self._temperature_components()):
+            column = 1 + k
+            entry = chained[column]
+            if not (isinstance(entry, (int, float)) and entry == 0):
+                chained[column] = p.If(
+                    p.Comparison(temperature, "<", floor), 0, entry
+                )
+        return chained
 
     def make_pyro(self, pyro_np=np):
         """

@@ -295,14 +295,30 @@ class Thermochemistry:
             %endfor
         ])
 
+    %if bandit_mech.rate_temperature_floor is not None:
+    def get_rate_temperature(self, temperature):
+        %if bandit_mech.num_temp == 1:
+        return ${cgm(bandit_mech.rate_temperature_exprs[0])}
+        %else:
+        return self._pyro_make_array([
+            %for expr in bandit_mech.rate_temperature_exprs:
+            ${cgm(expr)},
+            %endfor
+        ])
+        %endif
+
+    %endif
     def get_net_rates_of_progress(self, temperature, concentrations):
         %if bandit_mech.num_reactions:
-        k_fwd = self.get_fwd_rate_coefficients(temperature, concentrations)
-        log_k_eq = self.get_equilibrium_constants(temperature)
+        %if bandit_mech.rate_temperature_floor is not None:
+        rate_temperature = self.get_rate_temperature(temperature)
+        %endif
+        k_fwd = self.get_fwd_rate_coefficients(${rate_temperature}, concentrations)
+        log_k_eq = self.get_equilibrium_constants(${rate_temperature})
         %endif
         return self._pyro_make_array([
             %for expr in bandit_mech.mass_action_rates:
-            ${cgm(expr)},
+            ${cgm(bandit_mech.at_rate_temperature(expr))},
             %endfor
         ])
 
@@ -347,10 +363,13 @@ class Thermochemistry:
 
     def get_vt_energy_transfer_source(self, density, temperature, mass_fractions):
         ones = self._pyro_ones_like(temperature[0])
-        pressure = self.get_pressure(density, temperature, mass_fractions)
+        %if bandit_mech.rate_temperature_floor is not None:
+        rate_temperature = self.get_rate_temperature(temperature)
+        %endif
+        pressure = self.get_pressure(density, ${rate_temperature}, mass_fractions)
         return (
             %for expr in bandit_mech.vt_energy_transfer_exprs:
-            + ${cgm(expr)}
+            + ${cgm(bandit_mech.at_rate_temperature(expr))}
             %endfor
         ) * ones
 
@@ -377,6 +396,36 @@ class Thermochemistry:
             ${cgm(expr)} * ones,
             %endfor
         ])
+    %if bandit_mech.cv_energy_transfer_expr is not None:
+
+    def get_cv_energy_transfer_source_from_production_rates(
+            self, temperature, net_production_rates):
+        %if bandit_mech.rate_temperature_floor is not None:
+        rate_temperature = self.get_rate_temperature(temperature)
+        %endif
+        vibronic_energies = self.get_nasa_polynomial_vibrational_energy(
+            ${rate_temperature})
+        return ${cgm(bandit_mech.cv_energy_transfer_expr)}
+
+    def get_cv_energy_transfer_source(self, density, temperature, mass_fractions):
+        return self.get_cv_energy_transfer_source_from_production_rates(
+            temperature,
+            self.get_net_production_rates(density, temperature, mass_fractions))
+
+    def get_vibrational_energy_source_from_production_rates(
+            self, density, temperature, mass_fractions, net_production_rates):
+        return (
+            self.get_vt_energy_transfer_source(
+                density, temperature, mass_fractions)
+            + self.get_cv_energy_transfer_source_from_production_rates(
+                temperature, net_production_rates)
+        )
+
+    def get_vibrational_energy_source(self, density, temperature, mass_fractions):
+        return self.get_vibrational_energy_source_from_production_rates(
+            density, temperature, mass_fractions,
+            self.get_net_production_rates(density, temperature, mass_fractions))
+    %endif
     %endif
     %if bandit_mech.has_transport():
 <% transport = bandit_mech.mixture_transport %>
@@ -504,6 +553,7 @@ class PythonBanditCodeGenerator(CodeGenerator):
             temperature_leading_term=temperature_leading_term,
             boltzmann=transport_boltzmann,
             cgm=CodeGenerationMapper(),
+            rate_temperature=bandit_mech.rate_temperature_name,
             Variable=p.Variable,
         ).strip() + "\n"
 
