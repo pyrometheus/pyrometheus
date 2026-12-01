@@ -436,7 +436,6 @@ struct ${name}
     }
 
     %endif
-<% rate_temperature = bandit_mech.rate_temperature_name %>
     static ReactionsT get_net_rates_of_progress(
         [[maybe_unused]] TemperatureT const &temperature,
         [[maybe_unused]] SpeciesT const &concentrations)
@@ -532,7 +531,7 @@ struct ${name}
         const TemperatureT rate_temperature = get_rate_temperature(temperature);
         %endif
         [[maybe_unused]] const ScalarT pressure = get_pressure(
-            density, ${bandit_mech.rate_temperature_name}, mass_fractions);
+            density, ${rate_temperature}, mass_fractions);
         return 0.0
             %for expr in bandit_mech.vt_energy_transfer_exprs:
             + ${cgm(bandit_mech.at_rate_temperature(expr))}
@@ -759,6 +758,7 @@ class CppBanditCodeGenerator(CodeGenerator):
             bandit_mech=bandit_mech,
             opts=opts,
             cgm=CppExpressionMapper(),
+            rate_temperature=bandit_mech.rate_temperature_name,
             str_np=str_np,
             float_to_cpp=float_to_cpp,
             boltzmann=transport_boltzmann,

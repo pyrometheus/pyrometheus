@@ -313,10 +313,8 @@ class Thermochemistry:
         %if bandit_mech.rate_temperature_floor is not None:
         rate_temperature = self.get_rate_temperature(temperature)
         %endif
-        k_fwd = self.get_fwd_rate_coefficients(
-            ${bandit_mech.rate_temperature_name}, concentrations)
-        log_k_eq = self.get_equilibrium_constants(
-            ${bandit_mech.rate_temperature_name})
+        k_fwd = self.get_fwd_rate_coefficients(${rate_temperature}, concentrations)
+        log_k_eq = self.get_equilibrium_constants(${rate_temperature})
         %endif
         return self._pyro_make_array([
             %for expr in bandit_mech.mass_action_rates:
@@ -368,8 +366,7 @@ class Thermochemistry:
         %if bandit_mech.rate_temperature_floor is not None:
         rate_temperature = self.get_rate_temperature(temperature)
         %endif
-        pressure = self.get_pressure(
-            density, ${bandit_mech.rate_temperature_name}, mass_fractions)
+        pressure = self.get_pressure(density, ${rate_temperature}, mass_fractions)
         return (
             %for expr in bandit_mech.vt_energy_transfer_exprs:
             + ${cgm(bandit_mech.at_rate_temperature(expr))}
@@ -546,6 +543,7 @@ class PythonBanditCodeGenerator(CodeGenerator):
             temperature_leading_term=temperature_leading_term,
             boltzmann=transport_boltzmann,
             cgm=CodeGenerationMapper(),
+            rate_temperature=bandit_mech.rate_temperature_name,
             Variable=p.Variable,
         ).strip() + "\n"
 

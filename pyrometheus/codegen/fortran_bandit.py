@@ -743,10 +743,8 @@ contains
         call get_rate_temperature(temperature, rate_temperature)
         %endif
 
-        call get_fwd_rate_coefficients(&
-            & ${bandit_mech.rate_temperature_name}, concentrations, k_fwd)
-        call get_equilibrium_constants(&
-            & ${bandit_mech.rate_temperature_name}, log_k_eq)
+        call get_fwd_rate_coefficients(${rate_temperature}, concentrations, k_fwd)
+        call get_equilibrium_constants(${rate_temperature}, log_k_eq)
         %for i, expr in enumerate(bandit_mech.mass_action_rates):
         r_net(${i+1}) = ${cgm(bandit_mech.at_rate_temperature(expr))}
         %endfor
@@ -863,8 +861,7 @@ contains
         call get_rate_temperature(temperature, rate_temperature)
         %endif
 
-        call get_pressure(density, &
-            & ${bandit_mech.rate_temperature_name}, mass_fractions, pressure)
+        call get_pressure(density, ${rate_temperature}, mass_fractions, pressure)
         omega_vt = 0.d0
         %for expr in bandit_mech.vt_energy_transfer_exprs:
         omega_vt = omega_vt + ${cgm(bandit_mech.at_rate_temperature(expr))}
@@ -1203,6 +1200,7 @@ class FortranBanditCodeGenerator(CodeGenerator):
             boltzmann=transport_boltzmann,
             temperature_decl=temperature_decl,
             rate_temperature_decl=rate_temperature_decl,
+            rate_temperature=bandit_mech.rate_temperature_name,
             temperature_leading_term=temperature_leading_term,
 
             real_type=opts.scalar_type or "real(dp)",
