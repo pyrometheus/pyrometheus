@@ -111,6 +111,17 @@ def _electron_energy_exchange(spec, params):
     return spec.transfer == "TTvTe" or composition == "ionized"
 
 
+def _replaying_recording_before_clamp(spec, params):
+    import sys
+    if not getattr(sys.modules.get("plato"), "replaying", False):
+        return False
+    state = params.get("state")
+    # The batched states reach 30200 K; one temperature beyond the fits
+    # only reaches transport through the heat capacity of a
+    # single-temperature gas.
+    return state is None or (spec.transfer == "empty" and state[0] > 20000)
+
+
 known_gaps = [
     KnownGap(_ionized, "transport", (
         "transport is ported for neutral mixtures only: ion-neutral charge "
@@ -127,6 +138,10 @@ known_gaps = [
     KnownGap(_electrons_out_of_equilibrium, "energy_split", (
         "the electron's translational energy is evaluated at Th instead "
         "of the electron temperature")),
+    KnownGap(_replaying_recording_before_clamp, "transport_beyond_fits", (
+        "recorded with Plato before its NASA functions were clamped to the "
+        "fit range (Plato main 85a9067), which bandit follows; recording "
+        "these answers again with a current Plato closes it")),
     KnownGap(_electron_energy_exchange, "energy_exchange", (
         "Plato's Tv source carries TE and CEL electron terms bandit does "
         "not generate, and with TTvTe it books electronic excitation to "
@@ -245,6 +260,10 @@ states = equilibrium_states + nonequilibrium_states
 
 # Crosses both NASA-9 interval breaks (1000 K, 6000 K) from either side.
 nasa_temperatures = [300.0, 999.0, 1001.0, 3000.0, 5999.0, 6001.0, 18000.0]
+# Outside the fits (200 K to 20000 K for air5, 298.15 K for the ions and
+# the electron of air11), where Plato holds Cp at the bound and continues
+# h and s from it (nasa_thermo_utils.F90, clamp_to_range).
+out_of_range_temperatures = [50.0, 150.0, 25000.0, 40000.0]
 densities = [1e-3, 5e-2]
 composition_names = ["molecular", "dissociated", "atomic", "ionized"]
 
@@ -445,6 +464,78 @@ def test_species_internal_energies_match_plato(case, temperature):
     )
 
 
+@block("thermo")
+@pytest.mark.parametrize("temperature", out_of_range_temperatures)
+def test_species_thermo_outside_the_fits_matches_plato(case, temperature):
+    require(case, plato_thermo=True)
+    gas = case.gas
+    specific_gas_constant = gas.gas_constant / gas.molecular_weights
+    uniform = uniform_temperature(case, temperature)
+    np.testing.assert_allclose(
+        gas.get_species_enthalpies_rt(uniform)
+        * specific_gas_constant * temperature,
+        case.oracle.get_species_enthalpy(temperature), rtol=1e-12
+    )
+    pressure = 1e5
+    entropy = specific_gas_constant * (
+        species_entropies_r(case, temperature)
+        - np.log(pressure / case.mech.namespace.ref_pressure)
+    )
+    np.testing.assert_allclose(
+        entropy, case.oracle.get_species_entropy(temperature, pressure),
+        rtol=1e-12
+    )
+
+
+@block("thermo")
+@pytest.mark.parametrize("temperature", out_of_range_temperatures)
+def test_species_heat_capacities_and_energies_outside_the_fits(
+        case, temperature):
+    require(case, multi_temperature=False)
+    gas = case.gas
+    specific_gas_constant = gas.gas_constant / gas.molecular_weights
+    np.testing.assert_allclose(
+        gas.get_species_specific_heats_cp_r(temperature)
+        * specific_gas_constant,
+        case.oracle.get_species_cp(temperature), rtol=1e-12
+    )
+    np.testing.assert_allclose(
+        gas.get_species_internal_energies_rt(temperature)
+        * specific_gas_constant * temperature,
+        case.oracle.get_species_energy(np.array([temperature])),
+        rtol=1e-12
+    )
+
+
+@block("thermo")
+@pytest.mark.parametrize("temperature", out_of_range_temperatures)
+def test_gibbs_energies_outside_the_fits_follow_enthalpy_and_entropy(
+        case, temperature):
+    # The equilibrium constants read these; Plato forms g/RT outside the
+    # fits as h/RT - s/R from the continued h and s
+    # (nasa_thermo_prop_species_mole.F90, get_g_ov_RT_unit_mole).
+    gas = case.gas
+    uniform = uniform_temperature(case, temperature)
+    np.testing.assert_allclose(
+        gas.get_species_gibbs_rt(uniform),
+        gas.get_species_enthalpies_rt(uniform)
+        - species_entropies_r(case, temperature),
+        rtol=1e-13, atol=1e-12
+    )
+
+
+def species_entropies_r(case, temperature):
+    from pymbolic import evaluate
+    context = {
+        "temperature": uniform_temperature(case, temperature),
+        "log": np.log, "exp": np.exp,
+    }
+    return np.array([
+        evaluate(thermo.entropy_poly.expr, context)
+        for thermo in case.mech.species_nasa_thermo_polynomials
+    ])
+
+
 def plato_mixture_properties(oracle, temperature, mass_fractions):
     cp = oracle.get_species_cp(temperature)
     return {
@@ -509,6 +600,49 @@ def test_split_species_energies_match_plato(case, state):
     )
     np.testing.assert_allclose(
         energy, case.oracle.get_species_energy(temperature), rtol=1e-12
+    )
+
+
+@block("energy_split")
+@pytest.mark.parametrize("state", [
+    (50.0, 50.0, 50.0), (300.0, 150.0, 300.0),
+    (25000.0, 25000.0, 25000.0), (25000.0, 8000.0, 25000.0),
+    (9000.0, 30000.0, 9000.0),
+])
+def test_split_species_energies_outside_the_fits_match_plato(case, state):
+    require(case, multi_temperature=True, plato_thermo=True)
+    temperature = case.temperature(state)
+    energy = (
+        case.gas.get_translational_rotational_energy(temperature)
+        + case.gas.get_nasa_polynomial_vibrational_energy(temperature)
+    )
+    np.testing.assert_allclose(
+        energy, case.oracle.get_species_energy(temperature), rtol=1e-12
+    )
+
+
+@block("electron_heat_capacity")
+@pytest.mark.parametrize("vibrational", [100.0, 25000.0])
+def test_vibrational_specific_heats_outside_the_fits_match_plato(
+        case, vibrational):
+    # Linear in Tv outside the fits, so a one-sided slope is exact.
+    require(case, multi_temperature=True, plato_thermo=True)
+    step = 1e-2 * vibrational
+    inward = -step if vibrational > 1000.0 else step
+
+    def plato_energy(tv):
+        return case.oracle.get_species_energy(
+            case.temperature((5000.0, tv, tv))
+        )
+
+    slope = (
+        plato_energy(vibrational + inward) - plato_energy(vibrational)
+    ) / inward
+    np.testing.assert_allclose(
+        case.gas.get_nasa_polynomial_vibrational_specific_heat(
+            case.temperature((5000.0, vibrational, vibrational))
+        ),
+        slope, rtol=1e-6, atol=1e-9 * np.abs(slope).max()
     )
 
 
@@ -1120,7 +1254,7 @@ def test_mixture_viscosity_matches_plato(case, state, composition):
     ) == pytest.approx(expected, rel=1e-11, abs=0)
 
 
-@block("transport")
+@block("transport", "transport_beyond_fits")
 @pytest.mark.parametrize("composition", transport_compositions)
 @pytest.mark.parametrize("state", transport_states)
 def test_mixture_thermal_conductivities_match_plato(case, state, composition):
@@ -1208,7 +1342,7 @@ def plato_transport_pointwise(case, temperature, mass_fractions):
     return np.array(viscosity), np.stack(conductivities, axis=-1)
 
 
-@block("transport")
+@block("transport", "transport_beyond_fits")
 def test_batched_transport_matches_plato_pointwise(case):
     require(case, plato_thermo=True)
     temperature, mass_fractions = batched_transport_states(case)

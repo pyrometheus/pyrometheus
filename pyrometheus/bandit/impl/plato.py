@@ -104,6 +104,15 @@ class Plato(BaseNamespace):
 
 
 class PlatoMechanism(BaseMechanism):
+    """
+    .. attribute:: clamp_thermo_to_fit_range
+
+        Whether the NASA functions hold Cp at the nearest fit bound outside
+        the fit range and continue h and s from it, as Plato does since
+        its clamp-and-extrapolate change (``clamp_to_range``,
+        nasa_thermo_utils.F90). Plato's Python interface does not report
+        it, so it is set here.
+    """
 
     def __init__(self,
                  mixture,
@@ -111,8 +120,10 @@ class PlatoMechanism(BaseMechanism):
                  transfer,
                  plato_db_path,
                  pyro_np=np,
-                 hardcode_params=True):
+                 hardcode_params=True,
+                 clamp_thermo_to_fit_range=True):
         self.hardcode_params = hardcode_params
+        self.clamp_thermo_to_fit_range = clamp_thermo_to_fit_range
         self.namespace = Plato(mixture, reaction_set, transfer, plato_db_path)
         self.nonequil_thermo = self.namespace.nonequil_thermo
         self._build_reaction_list()
@@ -418,6 +429,7 @@ class PlatoMechanism(BaseMechanism):
             t_bounds=t_bounds,
             coeffs=coeffs,
             break_comparison=">=",
+            clamp_to_range=self.clamp_thermo_to_fit_range,
         )
 
     def reaction(self, reaction_index: int) -> Dict:
