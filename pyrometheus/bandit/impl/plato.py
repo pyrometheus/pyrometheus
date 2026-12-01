@@ -37,6 +37,29 @@ standard_reference_temperature = 298.15
 # Plato's TMIN_RATE_DEF (utils_constants.F90) [K].
 default_rate_temperature_floor = 350.0
 
+def mixture_rate_temperature_floor(plato_db_path, mixture):
+    """:returns: The ``TMIN_RATE`` that the mixture file of *mixture* in
+    Plato's database sets, or Plato's default when it sets none or the
+    database is not at hand (a recording of Plato needs none). Read as
+    Plato's parser does (utils_file_parse.F90): ``KEY = value`` lines,
+    ``#`` starting a comment, Fortran ``d`` exponents.
+    """
+    import os
+    import pathlib
+    if plato_db_path is None:
+        plato_db_path = os.environ.get("PLATO_DB")
+    if plato_db_path is None:
+        return default_rate_temperature_floor
+    path = pathlib.Path(plato_db_path) / "mixture" / mixture
+    if not path.is_file():
+        return default_rate_temperature_floor
+    for line in path.read_text().splitlines():
+        key, equals, value = line.split("#", 1)[0].partition("=")
+        if equals and key.strip() == "TMIN_RATE":
+            return float(value.strip().lower().replace("d", "e"))
+    return default_rate_temperature_floor
+
+
 # {{{ Map reaction type from human-readable to plato naming convention
 
 _reaction_dict = {
@@ -122,10 +145,10 @@ class PlatoMechanism(BaseMechanism):
         before it evaluates rates, equilibrium constants, the pressure and
         the energy transfer terms (kinetics_source.F90, get_source_mt_sts).
         A mixture file may set it with ``TMIN_RATE``
-        (thermo_initialize.F90), but Plato's Python interface cannot read
-        it back, so this defaults to Plato's ``TMIN_RATE_DEF``
-        (utils_constants.F90), which air5 and air11 in its database keep.
-        Pass the mixture's value for one that sets ``TMIN_RATE``.
+        (thermo_initialize.F90). Plato's Python interface cannot report
+        it, so unless it is passed it is read from the mixture file in the
+        database, and is otherwise Plato's ``TMIN_RATE_DEF``
+        (utils_constants.F90).
     """
 
     def __init__(self,
@@ -136,9 +159,12 @@ class PlatoMechanism(BaseMechanism):
                  pyro_np=np,
                  hardcode_params=True,
                  clamp_thermo_to_fit_range=True,
-                 rate_temperature_floor=default_rate_temperature_floor):
+                 rate_temperature_floor=None):
         self.hardcode_params = hardcode_params
         self.clamp_thermo_to_fit_range = clamp_thermo_to_fit_range
+        if rate_temperature_floor is None:
+            rate_temperature_floor = mixture_rate_temperature_floor(
+                plato_db_path, mixture)
         self.rate_temperature_floor = rate_temperature_floor
         self.namespace = Plato(mixture, reaction_set, transfer, plato_db_path)
         self.nonequil_thermo = self.namespace.nonequil_thermo

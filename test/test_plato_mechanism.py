@@ -196,3 +196,35 @@ def test_poly_params_t_mid_positive(mech):
     for sp_idx in range(mech.num_species):
         thermo = mech.make_species_nasa_thermo(sp_idx)
         assert thermo is not None
+
+
+# --- Rate temperature floor ---
+
+@pytest.mark.parametrize("text, expected", [
+    ("COMP = N O N2 NO O2\n", 350.0),
+    ("TMIN_RATE = 3.d2\n", 300.0),
+    ("TMIN_RATE   = 500.0  # comment\n", 500.0),
+    ("#TMIN_RATE = 350.d0\nTMIN_RATE_X = 1.0\n", 350.0),
+])
+def test_rate_temperature_floor_follows_mixture_file(tmp_path, text, expected):
+    from pyrometheus.bandit.impl.plato import mixture_rate_temperature_floor
+    (tmp_path / "mixture" / "sub").mkdir(parents=True)
+    (tmp_path / "mixture" / "sub" / "gas").write_text(text)
+    assert mixture_rate_temperature_floor(tmp_path, "sub/gas") == expected
+
+
+def test_rate_temperature_floor_defaults_without_a_mixture_file(tmp_path):
+    from pyrometheus.bandit.impl.plato import mixture_rate_temperature_floor
+    assert mixture_rate_temperature_floor(tmp_path, "air5") == 350.0
+
+
+@pytest.mark.skipif(DB is None, reason="needs Plato's database")
+def test_rate_temperature_floor_of_plato_mixtures():
+    # cr_argon/argon is the database mixture that lowers the floor.
+    from pyrometheus.bandit.impl.plato import mixture_rate_temperature_floor
+    assert mixture_rate_temperature_floor(DB, "cr_argon/argon") == 300.0
+    assert mixture_rate_temperature_floor(DB, "air5") == 350.0
+
+
+def test_mechanism_reads_rate_temperature_floor(mech):
+    assert mech.rate_temperature_floor == 350.0
