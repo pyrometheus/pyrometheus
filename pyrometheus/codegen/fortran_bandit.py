@@ -792,6 +792,11 @@ contains
         ${real_type}, intent(out), dimension( &
             ${bandit_mech.num_species}, &
             ${1 + bandit_mech.num_temp + bandit_mech.num_species}) :: jacobian
+        %if bandit_mech.rate_temperature_floor is not None:
+        ${rate_temperature_decl(real_type, bandit_mech, None)}
+
+        call get_rate_temperature(temperature, rate_temperature)
+        %endif
 
         %for i, row in enumerate(bandit_mech.species_production_rate_jacobian_exprs):
         %for j, entry in enumerate(row):

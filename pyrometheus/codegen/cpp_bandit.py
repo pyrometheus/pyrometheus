@@ -482,6 +482,10 @@ struct ${name}
         ScalarT density, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
     {
+        %if bandit_mech.rate_temperature_floor is not None:
+        [[maybe_unused]] const TemperatureT rate_temperature =
+            get_rate_temperature(temperature);
+        %endif
         JacobianT jacobian;
         %for i, row in enumerate(bandit_mech.species_production_rate_jacobian_exprs):
         %for j, entry in enumerate(row):
