@@ -238,6 +238,8 @@ shared_functions = [
     "get_species_vibrational_specific_heats",
     "get_pressure_relaxation_times", "get_vt_energy_transfer_source",
     "get_cv_energy_transfer_source", "get_vibrational_energy_source",
+    "get_cv_energy_transfer_source_from_production_rates",
+    "get_vibrational_energy_source_from_production_rates",
     "get_translational_rotational_energy",
     "get_nasa_polynomial_vibrational_energy",
     "get_nasa_polynomial_vibrational_specific_heat",
@@ -256,6 +258,8 @@ cancellation_rtol = {
     "get_nasa_polynomial_vibrational_specific_heat": 1e-10,
     "get_cv_energy_transfer_source": 1e-10,
     "get_vibrational_energy_source": 1e-10,
+    "get_cv_energy_transfer_source_from_production_rates": 1e-10,
+    "get_vibrational_energy_source_from_production_rates": 1e-10,
 }
 
 
@@ -267,6 +271,8 @@ def call_arguments(case, function, state, mass_fractions):
         "mass_fractions": mass_fractions,
         "pressure": 1e5,
         "concentrations": case.gas.get_concentrations(density, mass_fractions),
+        "net_production_rates": case.gas.get_net_production_rates(
+            density, case.temperature(state), mass_fractions),
     }
     names = inspect.signature(getattr(case.gas, function)).parameters
     return [values[name] for name in names]

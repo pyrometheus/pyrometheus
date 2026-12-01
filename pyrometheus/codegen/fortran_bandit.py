@@ -918,11 +918,34 @@ contains
     end subroutine get_nasa_polynomial_vibrational_specific_heat
 
     %if bandit_mech.cv_energy_transfer_expr is not None:
-    subroutine get_cv_energy_transfer_source(&
-        & density, temperature, mass_fractions, omega_cv)
+    subroutine get_cv_energy_transfer_source_from_production_rates(&
+        & temperature, net_production_rates, omega_cv)
 
         ! Chemistry-vibration (CV) transfer: the vibrational energy
         ! species carry as they react.
+        GPU_ROUTINE(get_cv_energy_transfer_source_from_production_rates)
+
+        ${temperature_decl(real_type, bandit_mech)}
+        ${real_type}, intent(in), dimension(${bandit_mech.num_species}) :: &
+            net_production_rates
+        ${real_type}, intent(out) :: omega_cv
+
+        ${real_type}, dimension(${bandit_mech.num_species}) :: vibronic_energies
+        %if bandit_mech.rate_temperature_floor is not None:
+        ${rate_temperature_decl(real_type, bandit_mech, None)}
+
+        call get_rate_temperature(temperature, rate_temperature)
+        %endif
+
+        call get_nasa_polynomial_vibrational_energy(&
+            & ${rate_temperature}, vibronic_energies)
+        omega_cv = ${cgm(bandit_mech.cv_energy_transfer_expr)}
+
+    end subroutine get_cv_energy_transfer_source_from_production_rates
+
+    subroutine get_cv_energy_transfer_source(&
+        & density, temperature, mass_fractions, omega_cv)
+
         GPU_ROUTINE(get_cv_energy_transfer_source)
 
         ${real_type}, intent(in) :: density
@@ -932,25 +955,41 @@ contains
         ${real_type}, intent(out) :: omega_cv
 
         ${real_type}, dimension(${bandit_mech.num_species}) :: net_production_rates
-        ${real_type}, dimension(${bandit_mech.num_species}) :: vibronic_energies
-        %if bandit_mech.rate_temperature_floor is not None:
-        ${rate_temperature_decl(real_type, bandit_mech, None)}
-
-        call get_rate_temperature(temperature, rate_temperature)
-        %endif
 
         call get_net_production_rates(&
             & density, temperature, mass_fractions, net_production_rates)
-        call get_nasa_polynomial_vibrational_energy(&
-            & ${bandit_mech.rate_temperature_name}, vibronic_energies)
-        omega_cv = ${cgm(bandit_mech.cv_energy_transfer_expr)}
+        call get_cv_energy_transfer_source_from_production_rates(&
+            & temperature, net_production_rates, omega_cv)
 
     end subroutine get_cv_energy_transfer_source
+
+    subroutine get_vibrational_energy_source_from_production_rates(&
+        & density, temperature, mass_fractions, net_production_rates, omega_v)
+
+        ! Vibrational energy source: VT relaxation plus CV transfer.
+        GPU_ROUTINE(get_vibrational_energy_source_from_production_rates)
+
+        ${real_type}, intent(in) :: density
+        ${temperature_decl(real_type, bandit_mech)}
+        ${real_type}, intent(in), dimension(${bandit_mech.num_species}) :: &
+            mass_fractions
+        ${real_type}, intent(in), dimension(${bandit_mech.num_species}) :: &
+            net_production_rates
+        ${real_type}, intent(out) :: omega_v
+
+        ${real_type} :: omega_vt, omega_cv
+
+        call get_vt_energy_transfer_source(&
+            & density, temperature, mass_fractions, omega_vt)
+        call get_cv_energy_transfer_source_from_production_rates(&
+            & temperature, net_production_rates, omega_cv)
+        omega_v = omega_vt + omega_cv
+
+    end subroutine get_vibrational_energy_source_from_production_rates
 
     subroutine get_vibrational_energy_source(&
         & density, temperature, mass_fractions, omega_v)
 
-        ! Vibrational energy source: VT relaxation plus CV transfer.
         GPU_ROUTINE(get_vibrational_energy_source)
 
         ${real_type}, intent(in) :: density
@@ -959,13 +998,12 @@ contains
             mass_fractions
         ${real_type}, intent(out) :: omega_v
 
-        ${real_type} :: omega_vt, omega_cv
+        ${real_type}, dimension(${bandit_mech.num_species}) :: net_production_rates
 
-        call get_vt_energy_transfer_source(&
-            & density, temperature, mass_fractions, omega_vt)
-        call get_cv_energy_transfer_source(&
-            & density, temperature, mass_fractions, omega_cv)
-        omega_v = omega_vt + omega_cv
+        call get_net_production_rates(&
+            & density, temperature, mass_fractions, net_production_rates)
+        call get_vibrational_energy_source_from_production_rates(&
+            & density, temperature, mass_fractions, net_production_rates, omega_v)
 
     end subroutine get_vibrational_energy_source
 

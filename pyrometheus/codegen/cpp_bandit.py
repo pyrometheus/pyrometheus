@@ -577,27 +577,43 @@ struct ${name}
     %if bandit_mech.cv_energy_transfer_expr is not None:
     // Chemistry-vibration (CV) transfer: the vibrational energy species
     // carry as they react.
-    static ScalarT get_cv_energy_transfer_source(
-        ScalarT density, TemperatureT const &temperature,
-        SpeciesT const &mass_fractions)
+    static ScalarT get_cv_energy_transfer_source_from_production_rates(
+        TemperatureT const &temperature, SpeciesT const &net_production_rates)
     {
         %if bandit_mech.rate_temperature_floor is not None:
         const TemperatureT rate_temperature = get_rate_temperature(temperature);
         %endif
-        const SpeciesT net_production_rates = get_net_production_rates(
-            density, temperature, mass_fractions);
         const SpeciesT vibronic_energies =
-            get_nasa_polynomial_vibrational_energy(${bandit_mech.rate_temperature_name});
+            get_nasa_polynomial_vibrational_energy(${rate_temperature});
         return ${cgm(bandit_mech.cv_energy_transfer_expr)};
     }
 
+    static ScalarT get_cv_energy_transfer_source(
+        ScalarT density, TemperatureT const &temperature,
+        SpeciesT const &mass_fractions)
+    {
+        return get_cv_energy_transfer_source_from_production_rates(
+            temperature,
+            get_net_production_rates(density, temperature, mass_fractions));
+    }
+
     // Vibrational energy source: VT relaxation plus CV transfer.
+    static ScalarT get_vibrational_energy_source_from_production_rates(
+        ScalarT density, TemperatureT const &temperature,
+        SpeciesT const &mass_fractions, SpeciesT const &net_production_rates)
+    {
+        return get_vt_energy_transfer_source(density, temperature, mass_fractions)
+            + get_cv_energy_transfer_source_from_production_rates(
+                temperature, net_production_rates);
+    }
+
     static ScalarT get_vibrational_energy_source(
         ScalarT density, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
     {
-        return get_vt_energy_transfer_source(density, temperature, mass_fractions)
-            + get_cv_energy_transfer_source(density, temperature, mass_fractions);
+        return get_vibrational_energy_source_from_production_rates(
+            density, temperature, mass_fractions,
+            get_net_production_rates(density, temperature, mass_fractions));
     }
 
     %endif

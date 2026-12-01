@@ -398,23 +398,33 @@ class Thermochemistry:
         ])
     %if bandit_mech.cv_energy_transfer_expr is not None:
 
-    def get_cv_energy_transfer_source(self, density, temperature, mass_fractions):
+    def get_cv_energy_transfer_source_from_production_rates(
+            self, temperature, net_production_rates):
         %if bandit_mech.rate_temperature_floor is not None:
         rate_temperature = self.get_rate_temperature(temperature)
         %endif
-        net_production_rates = self.get_net_production_rates(
-            density, temperature, mass_fractions)
         vibronic_energies = self.get_nasa_polynomial_vibrational_energy(
-            ${bandit_mech.rate_temperature_name})
+            ${rate_temperature})
         return ${cgm(bandit_mech.cv_energy_transfer_expr)}
 
-    def get_vibrational_energy_source(self, density, temperature, mass_fractions):
+    def get_cv_energy_transfer_source(self, density, temperature, mass_fractions):
+        return self.get_cv_energy_transfer_source_from_production_rates(
+            temperature,
+            self.get_net_production_rates(density, temperature, mass_fractions))
+
+    def get_vibrational_energy_source_from_production_rates(
+            self, density, temperature, mass_fractions, net_production_rates):
         return (
             self.get_vt_energy_transfer_source(
                 density, temperature, mass_fractions)
-            + self.get_cv_energy_transfer_source(
-                density, temperature, mass_fractions)
+            + self.get_cv_energy_transfer_source_from_production_rates(
+                temperature, net_production_rates)
         )
+
+    def get_vibrational_energy_source(self, density, temperature, mass_fractions):
+        return self.get_vibrational_energy_source_from_production_rates(
+            density, temperature, mass_fractions,
+            self.get_net_production_rates(density, temperature, mass_fractions))
     %endif
     %endif
     %if bandit_mech.has_transport():

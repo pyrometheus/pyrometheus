@@ -701,6 +701,14 @@ class PlatoMechanism(BaseMechanism):
             mean_relaxation_rate,
         )
 
+    def has_charged_species(self) -> bool:
+        """:returns: Whether the mixture holds electrons or ions, which
+        Plato names ``em`` and with a trailing ``p``.
+        """
+        return any(
+            name == "em" or name.endswith("p") for name in self.species_names
+        )
+
     def make_cv_energy_transfer_expr(self):
         """:returns: Plato's CV term in its NASA build, sum over heavy
         species of omega_s e_vib,s(Tv), with omega_s the mass production
@@ -710,8 +718,14 @@ class PlatoMechanism(BaseMechanism):
         NASA polynomials sums over molecules only, with harmonic-oscillator
         energies (transfer_cv.F90), which this adapter does not generate:
         it reads NASA polynomials in every build.
+
+        Not generated for mixtures with charged species: the term carries
+        the production rates, and bandit's ionized kinetics is not yet
+        Plato's (electron-impact reactions lose the electron).
         """
-        if not self.namespace.cv_active:
+        # TODO: generate it for ionized mixtures once their kinetics
+        # matches Plato.
+        if not self.namespace.cv_active or self.has_charged_species():
             return None
         net_production_rates = Variable("net_production_rates")
         vibronic_energies = Variable("vibronic_energies")

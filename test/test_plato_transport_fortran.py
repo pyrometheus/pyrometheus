@@ -275,5 +275,13 @@ def test_fortran_vibrational_energy_source_matches_plato(case, state):
         density, temperature, mass_fractions
     ) == pytest.approx(
         omega[num_species + 1], rel=2e-8, abs=1e-9 * np.abs(terms).max())
+    net_production_rates = case.module.get_net_production_rates(
+        density, temperature, mass_fractions)
+    assert case.module.get_cv_energy_transfer_source_from_production_rates(
+        temperature, net_production_rates) == cv
+    assert case.module.get_vibrational_energy_source_from_production_rates(
+        density, temperature, mass_fractions, net_production_rates
+    ) == case.module.get_vibrational_energy_source(
+        density, temperature, mass_fractions)
 
 # }}}

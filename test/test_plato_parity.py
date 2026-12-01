@@ -1176,13 +1176,40 @@ def test_vibrational_energy_source_is_plato_tv_source(
     )
 
 
+cv_functions = [
+    "get_cv_energy_transfer_source",
+    "get_cv_energy_transfer_source_from_production_rates",
+    "get_vibrational_energy_source",
+    "get_vibrational_energy_source_from_production_rates",
+]
+
+
 def test_cv_energy_transfer_follows_plato_flag(case):
-    generated = hasattr(case.gas, "get_cv_energy_transfer_source")
-    if case.num_temp == 1:
-        assert not generated
+    generated = [hasattr(case.gas, name) for name in cv_functions]
+    if case.num_temp == 1 or case.spec.is_ionized:
+        # Ionized mixtures wait for bandit's ionized kinetics to match
+        # Plato's, which the CV term carries.
+        assert not any(generated)
     else:
-        assert generated == case.oracle.cv_active
-    assert hasattr(case.gas, "get_vibrational_energy_source") == generated
+        assert generated == [case.oracle.cv_active] * len(cv_functions)
+
+
+@block("energy_exchange")
+@pytest.mark.parametrize("state", nonequilibrium_states + cold_states)
+def test_sources_from_given_production_rates_match(case, state):
+    require(case, multi_temperature=True, vt=True)
+    require_neutral_kinetics(case)
+    gas = case.gas
+    temperature = case.temperature(state)
+    mass_fractions = mass_fractions_for(case, "dissociated")
+    net_production_rates = gas.get_net_production_rates(
+        5e-2, temperature, mass_fractions)
+    assert gas.get_cv_energy_transfer_source_from_production_rates(
+        temperature, net_production_rates
+    ) == gas.get_cv_energy_transfer_source(5e-2, temperature, mass_fractions)
+    assert gas.get_vibrational_energy_source_from_production_rates(
+        5e-2, temperature, mass_fractions, net_production_rates
+    ) == gas.get_vibrational_energy_source(5e-2, temperature, mass_fractions)
 
 
 @block("relaxation_times")
