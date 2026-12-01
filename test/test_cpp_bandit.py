@@ -248,10 +248,14 @@ shared_functions = [
 
 # The NASA vibrational split subtracts the translational-rotational
 # energy from the full NASA energy. For the electron both are ~1e11 J/kg
-# and the remainder ~0, so round-off is judged against the terms.
+# and the remainder ~0, so round-off is judged against the terms. The CV
+# source sums species terms that partly cancel, and at the 350 K rate
+# floor C++ and Python differ by up to ~8e-12 of the sum.
 cancellation_rtol = {
     "get_nasa_polynomial_vibrational_energy": 1e-10,
     "get_nasa_polynomial_vibrational_specific_heat": 1e-10,
+    "get_cv_energy_transfer_source": 1e-10,
+    "get_vibrational_energy_source": 1e-10,
 }
 
 
