@@ -114,6 +114,15 @@ adiabatic reactor needs: ``get_vt_energy_transfer_source``,
 the vibrational one. ``examples/postshock_relax`` integrates isothermal
 and adiabatic post-shock relaxation with them.
 
+Mechanisms read from Plato follow three more of its rules. Kinetics and
+energy transfer read every temperature raised to Plato's rate floor,
+350 K by default, which ``get_rate_temperature`` returns.
+``get_cv_energy_transfer_source`` gives the vibronic energy that species
+carry as they react, and ``get_vibrational_energy_source`` the sum of it
+and the VT term, which is Plato's vibrational source for neutral
+mixtures. Outside the NASA fits, Cp stays at its value at the nearest
+bound, h continues from it linearly in T and s linearly in ln T.
+
 Coming from Pyrometheus 1
 -------------------------
 
