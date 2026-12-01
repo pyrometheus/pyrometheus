@@ -112,14 +112,20 @@ def _electron_energy_exchange(spec, params):
 
 
 def _replaying_recording_before_clamp(spec, params):
+    """Matches the five air5 transport parities whose recorded answers
+    predate Plato's clamp: the mixture conductivities of air5-empty at
+    Th = 40000 K (three compositions) and the batched transport of
+    air5-empty and air5-TTv, whose states reach 30200 K.
+    """
     import sys
     if not getattr(sys.modules.get("plato"), "replaying", False):
         return False
+    if spec.mixture != "air5":
+        return False
     state = params.get("state")
-    # The batched states reach 30200 K; one temperature beyond the fits
-    # only reaches transport through the heat capacity of a
-    # single-temperature gas.
-    return state is None or (spec.transfer == "empty" and state[0] > 20000)
+    if state is None:
+        return spec.transfer in ("empty", "TTv")
+    return spec.transfer == "empty" and state[0] > 20000
 
 
 known_gaps = [
@@ -1058,9 +1064,10 @@ def test_vt_energy_transfer_below_rate_floor_matches_plato(
         case, state, composition):
     require(case, multi_temperature=True, vt=True)
     if case.spec.is_ionized:
-        # Below the floor recombination is fast, and the electron-impact
-        # energy that Plato books to the Tv equation (omega_ee,
-        # kinetics_source.F90) is no longer negligible against VT.
+        # Plato's Tv source for air11 also carries the energy of
+        # electron-impact reactions (omega_ee, kinetics_source.F90:381-433),
+        # which bandit does not generate and which near the floor is no
+        # longer negligible against VT.
         pytest.skip("Plato's Tv source carries electron-impact energy")
     temperature = case.temperature(state)
     mass_fractions = mass_fractions_for(case, composition)

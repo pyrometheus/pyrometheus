@@ -116,12 +116,20 @@ and adiabatic post-shock relaxation with them.
 
 Mechanisms read from Plato follow three more of its rules. Kinetics and
 energy transfer read every temperature raised to Plato's rate floor,
-350 K by default, which ``get_rate_temperature`` returns.
+which ``get_rate_temperature`` returns. The floor is the ``TMIN_RATE``
+of the mixture file, or 350 K when the file sets none.
 ``get_cv_energy_transfer_source`` gives the vibronic energy that species
 carry as they react, and ``get_vibrational_energy_source`` the sum of it
 and the VT term, which is Plato's vibrational source for neutral
-mixtures. Outside the NASA fits, Cp stays at its value at the nearest
-bound, h continues from it linearly in T and s linearly in ln T.
+mixtures. Both have a ``_from_production_rates`` form that takes the
+net production rates a caller already holds. They are not generated for
+mixtures with ions or electrons, whose kinetics bandit does not yet
+match, and whose vibrational source in Plato also carries the energy of
+electron-impact reactions. Outside the NASA fits, Cp stays at its value
+at the nearest bound, h continues from it linearly in T and s linearly
+in ln T. Plato does the same since its main branch commit 85a9067, so
+checking these functions against a live Plato needs that commit or a
+later one. Plato's ``python-interface`` branch at 708bc5b predates it.
 
 Coming from Pyrometheus 1
 -------------------------
