@@ -353,7 +353,8 @@ def test_cpp_temperature_inversion_round_trips(case, do_energy):
     ) == pytest.approx(temperature, rel=1e-9)
 
 
-@pytest.mark.parametrize("which", ["last", "cold", "hot"])
+@pytest.mark.parametrize(
+    "which", ["last", "cold", "low_vibrational", "low_heavy", "hot"])
 def test_cpp_jacobian_matches_finite_difference(case, which):
     if not case.spec.jacobian:
         pytest.skip("the Jacobian is generated for a subset of cases")
@@ -363,6 +364,9 @@ def test_cpp_jacobian_matches_finite_difference(case, which):
         "last": states_for(case)[-1],
         # Below the rate floor the temperature columns vanish.
         "cold": (200.0, 100.0, 200.0),
+        # One temperature below the floor and the other above it.
+        "low_vibrational": (2000.0, 100.0, 2000.0),
+        "low_heavy": (300.0, 2000.0, 300.0),
         "hot": extreme_states[-1],
     }[which]
     density = 5e-2
@@ -382,6 +386,7 @@ def test_cpp_jacobian_matches_finite_difference(case, which):
         density, case.temperature(state), mass_fractions
     ))
     assert jacobian.shape == (case.mech.num_species, variables.size)
+    rate_scale = np.abs(production_rates(variables)).max()
     for column, value in enumerate(variables):
         step = 1e-6 * value
         forward, backward = variables.copy(), variables.copy()
@@ -392,7 +397,10 @@ def test_cpp_jacobian_matches_finite_difference(case, which):
         ) / (2 * step)
         np.testing.assert_allclose(
             jacobian[:, column], finite_difference, rtol=1e-5,
-            atol=1e-5 * np.abs(finite_difference).max() + 1e-300,
+            # A difference below the round-off of the rates themselves
+            # comes out as zero.
+            atol=1e-5 * np.abs(finite_difference).max()
+            + 1e-14 * rate_scale / step + 1e-300,
             err_msg=f"column {column}"
         )
 
