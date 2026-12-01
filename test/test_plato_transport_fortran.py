@@ -250,4 +250,30 @@ def test_fortran_vt_energy_transfer_below_rate_floor_matches_plato(
         rel=2e-8, abs=1e-10 * abs(chemistry_vibration)
     )
 
+
+@pytest.mark.parametrize("state", vt_states + extreme_states)
+def test_fortran_vibrational_energy_source_matches_plato(case, state):
+    # Plato's Tv-equation source is VT plus CV for air5
+    # (kinetics_source.F90, get_source_mt_sts).
+    if case.mech.num_temp == 1:
+        pytest.skip("needs a vibrational temperature")
+    temperature = case.temperature(state)
+    mass_fractions = case.mass_fractions("dissociated")
+    density = 5e-2
+    num_species = case.mech.num_species
+    omega = plato_source_terms(
+        case.oracle, density * mass_fractions, temperature
+    )
+    vibronic_energy = case.module.get_nasa_polynomial_vibrational_energy(
+        case.module.get_rate_temperature(temperature))
+    terms = omega[:num_species] * vibronic_energy
+    cv = case.module.get_cv_energy_transfer_source(
+        density, temperature, mass_fractions)
+    assert cv == pytest.approx(
+        np.sum(terms), rel=1e-9, abs=1e-9 * np.abs(terms).max())
+    assert case.module.get_vibrational_energy_source(
+        density, temperature, mass_fractions
+    ) == pytest.approx(
+        omega[num_species + 1], rel=2e-8, abs=1e-9 * np.abs(terms).max())
+
 # }}}

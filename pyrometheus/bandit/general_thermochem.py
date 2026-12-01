@@ -75,6 +75,10 @@ class BaseMechanism:
     # energy transfer are evaluated; colder temperatures are raised to it.
     # None leaves them unbounded.
     rate_temperature_floor: float = None
+    # Chemistry-vibration (CV) energy transfer to the vibrational energy
+    # equation, in the staged ``net_production_rates`` and
+    # ``vibronic_energies``; None when the mechanism has no CV term.
+    cv_energy_transfer_expr: p.ExpressionNode = None
 
     # Composing the full chemistry graph and differentiating it (see
     # make_species_production_rate_jacobian) gets slower than the staged
@@ -293,6 +297,15 @@ class BaseMechanism:
         """
         raise NotImplementedError
 
+    def make_cv_energy_transfer_expr(self):
+        """:return: The chemistry-vibration (CV) energy transfer: the
+        vibrational energy species carry as they are produced or
+        destroyed, in terms of the staged ``net_production_rates``
+        [kmol/(m^3 s)] and ``vibronic_energies`` [J/kg], or *None* for a
+        mechanism without the term.
+        """
+        return None
+
     @property
     def translational_rotational_specific_heat_cv(self):
         """
@@ -469,6 +482,9 @@ class BaseMechanism:
                 )
             self.make_vt_transfer()
             self.make_nasa_polynomial_vibrational_thermo()
+            self.cv_energy_transfer_expr = (
+                self.make_cv_energy_transfer_expr()
+            )
 
     def make_nasa_polynomial_vibrational_thermo(self):
         """Loop over species to build their translational-rotational and

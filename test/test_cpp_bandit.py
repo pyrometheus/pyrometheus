@@ -237,6 +237,7 @@ shared_functions = [
     "get_species_vibrational_energies",
     "get_species_vibrational_specific_heats",
     "get_pressure_relaxation_times", "get_vt_energy_transfer_source",
+    "get_cv_energy_transfer_source", "get_vibrational_energy_source",
     "get_translational_rotational_energy",
     "get_nasa_polynomial_vibrational_energy",
     "get_nasa_polynomial_vibrational_specific_heat",
@@ -557,6 +558,26 @@ def test_cpp_production_rates_at_extreme_temperatures_match_plato(
     np.testing.assert_allclose(
         actual, expected, rtol=1e-10, atol=1e-10 * np.abs(expected).max()
     )
+
+
+@pytest.mark.parametrize("state", states[2:] + extreme_states, ids=state_id)
+def test_cpp_vibrational_energy_source_matches_plato(case, state):
+    # Plato's Tv-equation source is VT plus CV for neutral mixtures
+    # (kinetics_source.F90, get_source_mt_sts).
+    require(case, library="plato", ionized=False)
+    if not hasattr(case.cpp, "get_vibrational_energy_source"):
+        pytest.skip("no vibrational energy source in this case")
+    density = 5e-2
+    temperature = case.temperature(state)
+    mass_fractions = case.mass_fractions()
+    expected = plato_cassette.plato_source_terms(
+        plato_oracle(case), density * mass_fractions, temperature
+    )[case.mech.num_species + 1]
+    actual = case.cpp.get_vibrational_energy_source(
+        density, temperature, mass_fractions)
+    cv = case.cpp.get_cv_energy_transfer_source(
+        density, temperature, mass_fractions)
+    assert actual == pytest.approx(expected, rel=2e-8, abs=1e-9 * abs(cv))
 
 
 @pytest.mark.parametrize("heavy", [500.0, 8000.0, 20000.0])

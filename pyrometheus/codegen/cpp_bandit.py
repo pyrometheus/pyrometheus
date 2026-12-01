@@ -575,6 +575,33 @@ struct ${name}
         return specific_heats;
     }
 
+    %if bandit_mech.cv_energy_transfer_expr is not None:
+    // Chemistry-vibration (CV) transfer: the vibrational energy species
+    // carry as they react.
+    static ScalarT get_cv_energy_transfer_source(
+        ScalarT density, TemperatureT const &temperature,
+        SpeciesT const &mass_fractions)
+    {
+        %if bandit_mech.rate_temperature_floor is not None:
+        const TemperatureT rate_temperature = get_rate_temperature(temperature);
+        %endif
+        const SpeciesT net_production_rates = get_net_production_rates(
+            density, temperature, mass_fractions);
+        const SpeciesT vibronic_energies =
+            get_nasa_polynomial_vibrational_energy(${bandit_mech.rate_temperature_name});
+        return ${cgm(bandit_mech.cv_energy_transfer_expr)};
+    }
+
+    // Vibrational energy source: VT relaxation plus CV transfer.
+    static ScalarT get_vibrational_energy_source(
+        ScalarT density, TemperatureT const &temperature,
+        SpeciesT const &mass_fractions)
+    {
+        return get_vt_energy_transfer_source(density, temperature, mass_fractions)
+            + get_cv_energy_transfer_source(density, temperature, mass_fractions);
+    }
+
+    %endif
     %endif
     %if bandit_mech.has_transport():
 <%

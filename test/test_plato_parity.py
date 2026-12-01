@@ -1099,6 +1099,92 @@ def test_vibrational_energy_source_matches_plato(case, state, composition):
     assert actual == pytest.approx(total, rel=relaxation_time_rtol)
 
 
+def plato_chemistry_vibration_terms(case, density, temperature,
+                                    mass_fractions):
+    """:returns: Plato's Tv-equation source and the per-species terms of
+    its chemistry-vibration (CV) part, omega_s e_vib,s(Tv) over heavy
+    species (add_Omega_CVE, nasa_thermo_utils_source.F90), with Tv raised
+    to the rate floor as get_source does.
+    """
+    omega = plato_source_terms(
+        case.oracle, density * mass_fractions, temperature
+    )
+    num_species = case.mech.num_species
+    heavy = [
+        species_index for species_index in range(num_species)
+        if species_class(case, species_index) != "electron"
+    ]
+    vibronic_energy = case.gas.get_nasa_polynomial_vibrational_energy(
+        case.gas.get_rate_temperature(temperature)
+    )
+    return omega[num_species + 1], omega[heavy] * vibronic_energy[heavy]
+
+
+def require_neutral_kinetics(case):
+    # Bandit's ionized kinetics is a known gap (see known_gaps), and the
+    # CV term carries the production rates.
+    if case.spec.is_ionized:
+        pytest.skip("bandit's ionized kinetics is a known gap")
+
+
+@block("energy_exchange")
+@pytest.mark.parametrize("composition", composition_names)
+@pytest.mark.parametrize("state",
+                         nonequilibrium_states + cold_states + hot_states)
+def test_cv_energy_transfer_matches_plato(case, state, composition):
+    require(case, multi_temperature=True, vt=True)
+    require_neutral_kinetics(case)
+    temperature = case.temperature(state)
+    mass_fractions = mass_fractions_for(case, composition)
+    _, terms = plato_chemistry_vibration_terms(
+        case, 5e-2, temperature, mass_fractions
+    )
+    actual = case.gas.get_cv_energy_transfer_source(
+        5e-2, temperature, mass_fractions
+    )
+    assert np.isfinite(actual)
+    assert actual == pytest.approx(
+        np.sum(terms), rel=1e-9, abs=1e-9 * np.abs(terms).max()
+    )
+
+
+@block("energy_exchange")
+@pytest.mark.parametrize("composition", composition_names)
+@pytest.mark.parametrize("state",
+                         nonequilibrium_states + cold_states + hot_states)
+def test_vibrational_energy_source_is_plato_tv_source(
+        case, state, composition):
+    require(case, multi_temperature=True, vt=True)
+    require_neutral_kinetics(case)
+    temperature = case.temperature(state)
+    mass_fractions = mass_fractions_for(case, composition)
+    total, terms = plato_chemistry_vibration_terms(
+        case, 5e-2, temperature, mass_fractions
+    )
+    gas = case.gas
+    actual = gas.get_vibrational_energy_source(
+        5e-2, temperature, mass_fractions
+    )
+    assert actual == pytest.approx(
+        gas.get_vt_energy_transfer_source(5e-2, temperature, mass_fractions)
+        + gas.get_cv_energy_transfer_source(
+            5e-2, temperature, mass_fractions),
+        rel=1e-15
+    )
+    assert actual == pytest.approx(
+        total, rel=relaxation_time_rtol, abs=1e-9 * np.abs(terms).max()
+    )
+
+
+def test_cv_energy_transfer_follows_plato_flag(case):
+    generated = hasattr(case.gas, "get_cv_energy_transfer_source")
+    if case.num_temp == 1:
+        assert not generated
+    else:
+        assert generated == case.oracle.cv_active
+    assert hasattr(case.gas, "get_vibrational_energy_source") == generated
+
+
 @block("relaxation_times")
 def test_vt_energy_transfer_vanishes_at_thermal_equilibrium(case):
     require(case, multi_temperature=True, vt=True)

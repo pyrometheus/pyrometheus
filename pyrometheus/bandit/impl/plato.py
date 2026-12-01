@@ -701,6 +701,28 @@ class PlatoMechanism(BaseMechanism):
             mean_relaxation_rate,
         )
 
+    def make_cv_energy_transfer_expr(self):
+        """:returns: Plato's CV term in its NASA build, sum over heavy
+        species of omega_s e_vib,s(Tv), with omega_s the mass production
+        rate and e_vib,s the NASA vibronic energy at the rate temperature
+        (add_Omega_CVE, nasa_thermo_utils_source.F90, called from
+        transfer_cv.F90 and kinetics_source.F90). Plato's build without
+        NASA polynomials sums over molecules only, with harmonic-oscillator
+        energies (transfer_cv.F90), which this adapter does not generate:
+        it reads NASA polynomials in every build.
+        """
+        if not self.namespace.cv_active:
+            return None
+        net_production_rates = Variable("net_production_rates")
+        vibronic_energies = Variable("vibronic_energies")
+        return sum(
+            self.molecular_weights[species_index]
+            * net_production_rates[species_index]
+            * vibronic_energies[species_index]
+            for species_index in range(
+                self.namespace.n_e, self.num_species)
+        )
+
     def make_translational_rotational_energy_expr(
             self,
             species_index) -> p.ExpressionNode:
