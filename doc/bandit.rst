@@ -38,7 +38,11 @@ itself, in every language, by the test suite.
 
 Plato is not publicly available. ``PlatoMechanism`` is experimental
 and needs access to Plato and its database. Its test suites replay
-recorded Plato answers, so they run without it.
+recorded Plato answers, so they run without it. Answers outside the
+NASA fits were recorded with Plato's ``python-interface`` branch at
+708bc5b plus main's commit 85a9067, which brings the clamp. Eleven
+mixture thermal conductivities of air5 above 20000 K were recorded
+again that way, as the earlier ones predate that commit.
 
 With Plato's ionized mixtures (``air11``), the generated kinetics leave
 the electron out of electron-impact reactions and evaluate their reverse

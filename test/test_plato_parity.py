@@ -111,23 +111,6 @@ def _electron_energy_exchange(spec, params):
     return spec.transfer == "TTvTe" or composition == "ionized"
 
 
-def _replaying_recording_before_clamp(spec, params):
-    """Matches the five air5 transport parities whose recorded answers
-    predate Plato's clamp: the mixture conductivities of air5-empty at
-    Th = 40000 K (three compositions) and the batched transport of
-    air5-empty and air5-TTv, whose states reach 30200 K.
-    """
-    import sys
-    if not getattr(sys.modules.get("plato"), "replaying", False):
-        return False
-    if spec.mixture != "air5":
-        return False
-    state = params.get("state")
-    if state is None:
-        return spec.transfer in ("empty", "TTv")
-    return spec.transfer == "empty" and state[0] > 20000
-
-
 known_gaps = [
     KnownGap(_ionized, "transport", (
         "transport is ported for neutral mixtures only: ion-neutral charge "
@@ -144,10 +127,6 @@ known_gaps = [
     KnownGap(_electrons_out_of_equilibrium, "energy_split", (
         "the electron's translational energy is evaluated at Th instead "
         "of the electron temperature")),
-    KnownGap(_replaying_recording_before_clamp, "transport_beyond_fits", (
-        "recorded with Plato before its NASA functions were clamped to the "
-        "fit range (Plato main 85a9067), which bandit follows; recording "
-        "these answers again with a current Plato closes it")),
     KnownGap(_electron_energy_exchange, "energy_exchange", (
         "Plato's Tv source carries TE and CEL electron terms bandit does "
         "not generate, and with TTvTe it books electronic excitation to "
@@ -1446,7 +1425,7 @@ def test_mixture_viscosity_matches_plato(case, state, composition):
     ) == pytest.approx(expected, rel=1e-11, abs=0)
 
 
-@block("transport", "transport_beyond_fits")
+@block("transport")
 @pytest.mark.parametrize("composition", transport_compositions)
 @pytest.mark.parametrize("state", transport_states)
 def test_mixture_thermal_conductivities_match_plato(case, state, composition):
@@ -1534,7 +1513,7 @@ def plato_transport_pointwise(case, temperature, mass_fractions):
     return np.array(viscosity), np.stack(conductivities, axis=-1)
 
 
-@block("transport", "transport_beyond_fits")
+@block("transport")
 def test_batched_transport_matches_plato_pointwise(case):
     require(case, plato_thermo=True)
     temperature, mass_fractions = batched_transport_states(case)
