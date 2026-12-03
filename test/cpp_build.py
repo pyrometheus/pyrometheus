@@ -22,7 +22,7 @@ toolchain_available = compiler is not None and pybind11 is not None
 
 toolchain_reason = "a C++ compiler and an importable pybind11 are required"
 
-_static_function = re.compile(r"^\s*static\s+[\w:<>, ]+?\b(get_\w+)\s*\(", re.M)
+_static_function = re.compile(r"^\s*(?:PYRO_HOST_DEVICE\s+)?static\s+[\w:<>, ]+?\b(get_\w+)\s*\(", re.M)
 
 _constants = [
     "num_species", "num_reactions", "num_temperatures",
