@@ -16,6 +16,7 @@ The Kokkos tests are skipped when ``$PYRO_KOKKOS_ROOT`` is not set.
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 
@@ -27,9 +28,18 @@ from pyrometheus.codegen.cpp_bandit import (
     CppBanditCodeGenerator, kokkos_include_directory)
 from test_cpp_bandit import CppSpec, make_python_gas
 
-kokkos_root = os.environ.get("PYRO_KOKKOS_ROOT")
-kokkos_available = (
-    kokkos_root is not None and shutil.which("cmake") is not None)
+# Install prefixes of Kokkos builds: PYRO_KOKKOS_ROOT for a host one,
+# PYRO_KOKKOS_CUDA_ROOT for a CUDA one. A CUDA program is built wherever
+# nvcc is, and run through PYRO_KOKKOS_CUDA_LAUNCHER (such as "srun
+# --gpus=1") when the build machine has no GPU.
+kokkos_roots = {
+    "host": os.environ.get("PYRO_KOKKOS_ROOT"),
+    "cuda": os.environ.get("PYRO_KOKKOS_CUDA_ROOT"),
+}
+kokkos_launchers = {
+    "host": [],
+    "cuda": shlex.split(os.environ.get("PYRO_KOKKOS_CUDA_LAUNCHER", "")),
+}
 
 host_only_functions = {"get_species_name", "get_species_index"}
 
@@ -243,9 +253,9 @@ def write_inputs(path, mech, num_cells=64, seed=3):
     return density, temperature, mass_fractions
 
 
-def run_driver(driver, inputs):
+def run_driver(driver, inputs, launcher=()):
     result = subprocess.run(
-        [str(driver), str(inputs)], capture_output=True, text=True,
+        [*launcher, str(driver), str(inputs)], capture_output=True, text=True,
         env={**os.environ, "OMP_NUM_THREADS": "4"})
     assert result.returncode == 0, result.stderr
     rows = {}
@@ -255,8 +265,15 @@ def run_driver(driver, inputs):
     return {name: np.array(values) for name, values in rows.items()}
 
 
-@pytest.mark.skipif(not kokkos_available, reason="$PYRO_KOKKOS_ROOT is not set")
-def test_kokkos_map_matches_generated_python(spec, mech, tmp_path):
+@pytest.fixture(params=list(kokkos_roots))
+def backend(request):
+    if kokkos_roots[request.param] is None or shutil.which("cmake") is None:
+        pytest.skip(f"no Kokkos {request.param} build (and cmake) to use")
+    return request.param
+
+
+def test_kokkos_map_matches_generated_python(spec, mech, backend, tmp_path):
+    kokkos_root = kokkos_roots[backend]
     header = CppBanditCodeGenerator.generate("kokkos_mech", mech)
     gas = make_python_gas(mech)
     names = [name for name in functions_to_map if hasattr(gas, name)]
@@ -265,7 +282,7 @@ def test_kokkos_map_matches_generated_python(spec, mech, tmp_path):
     driver = build_driver(tmp_path, kokkos_root, header, "kokkos_mech", names)
     inputs = tmp_path / "inputs.txt"
     density, temperature, mass_fractions = write_inputs(inputs, mech)
-    results = run_driver(driver, inputs)
+    results = run_driver(driver, inputs, kokkos_launchers[backend])
 
     values = {"pressure": 1.0e5}
     for cell in range(len(density)):
