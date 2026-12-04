@@ -196,13 +196,24 @@ def troe_falloff_center_expr(
         return 0
 
     weight = troe_parameters[0]
-    center = (
-        (1 - weight) * exp(-temperature / troe_parameters[1])
-        + weight * exp(-temperature / troe_parameters[2])
-    )
+    # A characteristic temperature of zero is a limit, exp(-T / 0) -> 0,
+    # that mechanisms use to switch a term off. Dropping the term keeps a
+    # zero divisor out of the generated code, where it is a warning in
+    # NumPy and a hazard under strict floating-point traps elsewhere.
+    terms = [
+        coefficient * exp(-temperature / characteristic_temperature)
+        for coefficient, characteristic_temperature in (
+            (1 - weight, troe_parameters[1]), (weight, troe_parameters[2])
+        )
+        if characteristic_temperature != 0
+    ]
     if len(troe_parameters) == 4:
-        center = center + exp(-troe_parameters[3] / temperature)
-    return log(center) / _log_of_ten
+        terms.append(exp(-troe_parameters[3] / temperature))
+    if not terms:
+        raise ValueError(
+            "Troe parameters switch off every term of the falloff center"
+        )
+    return log(np.sum(terms)) / _log_of_ten
 
 
 def troe_falloff_factor_expr(

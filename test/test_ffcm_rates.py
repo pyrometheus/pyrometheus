@@ -97,6 +97,45 @@ def test_plog_reactions_with_repeated_pressure_are_covered(ffcm):
     assert len(repeated) == 6
 
 
+def troe_reactions_with_zero_temperature(sol):
+    # Troe's T3 or T1 of zero switches that term of the center off.
+    return [
+        i for i in reaction_indices(sol, "falloff-Troe")
+        if 0.0 in list(sol.reaction(i).rate.falloff_coeffs)[1:3]
+    ]
+
+
+@pytest.mark.parametrize("temperature", temperatures)
+def test_troe_with_a_zero_temperature_term_matches_cantera(
+        ffcm, temperature):
+    sol, mech = ffcm
+    indices = troe_reactions_with_zero_temperature(sol)
+    assert indices == [396, 397]
+    context = state_context(sol, temperature, 5.0)
+    falloff_subst = mech._falloff_substitution_map()
+    actual = [
+        evaluate(
+            substitute(mech.rate_coeffs[i].expr, falloff_subst), context
+        )
+        for i in indices
+    ]
+    np.testing.assert_allclose(
+        actual, sol.forward_rate_constants[indices], rtol=1e-11
+    )
+
+
+def test_generated_python_divides_by_no_zero(ffcm):
+    # A literal zero divisor is a warning in NumPy and a hazard under
+    # strict floating-point traps in Fortran.
+    sol, mech = ffcm
+    gas = make_generated_gas(mech)
+    state_context(sol, 1400.0, 5.0)
+    with np.errstate(divide="raise", invalid="raise"):
+        gas.get_net_production_rates(
+            np.array(sol.density_mass), np.array(sol.T), sol.Y
+        )
+
+
 def test_falloff_rejects_ambiguous_blending_parameters():
     from pyrometheus.bandit.chem_expr.kinetics import make_falloff_reaction
     arrhenius = {"a": 0.0, "b": 0.0, "t_a": 0.0}
