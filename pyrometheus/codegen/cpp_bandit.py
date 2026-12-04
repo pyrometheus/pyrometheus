@@ -147,6 +147,18 @@ header_tpl = Template("""
 #include <stdexcept>
 #include <string>
 
+// Marks the functions that can run on a device. Empty for a host compiler,
+// so existing users of the header are unaffected; define it before
+// including this header to use another annotation, such as
+// KOKKOS_INLINE_FUNCTION.
+#ifndef PYRO_HOST_DEVICE
+#if defined(__CUDACC__) || defined(__HIPCC__)
+#define PYRO_HOST_DEVICE __host__ __device__
+#else
+#define PYRO_HOST_DEVICE
+#endif
+#endif
+
 namespace pyro {
 
 using std::exp;
@@ -194,6 +206,7 @@ struct ${name}
         return -1;
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_specific_gas_constant(SpeciesT const &mass_fractions)
     {
         return gas_constant * (
@@ -203,6 +216,7 @@ struct ${name}
         );
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_mixture_molecular_weight(SpeciesT const &mass_fractions)
     {
         return 1.0 / (
@@ -212,6 +226,7 @@ struct ${name}
         );
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_mole_fractions(SpeciesT const &mass_fractions)
     {
         const ScalarT mix_mol_weight = get_mixture_molecular_weight(mass_fractions);
@@ -223,6 +238,7 @@ struct ${name}
         return mole_fractions;
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_density(
         ScalarT pressure, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
@@ -230,6 +246,7 @@ struct ${name}
         return pressure / (${cgm(bandit_mech.pressure_over_density_expr)});
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_pressure(
         ScalarT density, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
@@ -237,6 +254,7 @@ struct ${name}
         return density * (${cgm(bandit_mech.pressure_over_density_expr)});
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_concentrations(
         ScalarT density, SpeciesT const &mass_fractions)
     {
@@ -248,6 +266,7 @@ struct ${name}
         return concentrations;
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_mass_average_property(
         SpeciesT const &mass_fractions, SpeciesT const &spec_property)
     {
@@ -259,6 +278,7 @@ struct ${name}
         );
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_species_specific_heats_cp_r(TemperatureT const &temperature)
     {
         SpeciesT cp_r;
@@ -268,6 +288,7 @@ struct ${name}
         return cp_r;
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_species_specific_heats_cv_r(TemperatureT const &temperature)
     {
         SpeciesT cv_r = get_species_specific_heats_cp_r(temperature);
@@ -276,6 +297,7 @@ struct ${name}
         return cv_r;
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_species_enthalpies_rt(TemperatureT const &temperature)
     {
         SpeciesT h_rt;
@@ -285,6 +307,7 @@ struct ${name}
         return h_rt;
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_species_internal_energies_rt(TemperatureT const &temperature)
     {
         SpeciesT e_rt = get_species_enthalpies_rt(temperature);
@@ -293,6 +316,7 @@ struct ${name}
         return e_rt;
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_species_gibbs_rt(TemperatureT const &temperature)
     {
         SpeciesT g_rt;
@@ -302,6 +326,7 @@ struct ${name}
         return g_rt;
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_mixture_specific_heat_cp_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
@@ -309,6 +334,7 @@ struct ${name}
             mass_fractions, get_species_specific_heats_cp_r(temperature));
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_mixture_specific_heat_cv_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
@@ -316,6 +342,7 @@ struct ${name}
             mass_fractions, get_species_specific_heats_cv_r(temperature));
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_mixture_enthalpy_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
@@ -324,6 +351,7 @@ struct ${name}
                 mass_fractions, get_species_enthalpies_rt(temperature));
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_mixture_internal_energy_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
@@ -333,6 +361,7 @@ struct ${name}
     }
 
     %if bandit_mech.num_temp == 1:
+    PYRO_HOST_DEVICE
     static ScalarT get_temperature(
         ScalarT enthalpy_or_energy, ScalarT t_guess,
         SpeciesT const &mass_fractions, bool do_energy = false)
@@ -353,10 +382,17 @@ struct ${name}
             if (abs(iter_dt) < tol)
                 return iter_temp;
         }
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
+        // Exceptions cannot be thrown on a device.
+        // TODO: report non-convergence to the caller of device code.
+        return iter_temp;
+#else
         throw std::runtime_error("Temperature iteration failed to converge");
+#endif
     }
 
     %endif
+    PYRO_HOST_DEVICE
     static ReactionsT get_equilibrium_constants(
         [[maybe_unused]] TemperatureT const &temperature)
     {
@@ -379,6 +415,7 @@ struct ${name}
 <% num_falloff = len(bandit_mech.falloff_reactions) %>
     using FalloffT = std::array<ScalarT, ${num_falloff}>;
 
+    PYRO_HOST_DEVICE
     static FalloffT get_falloff_rates(
         TemperatureT const &temperature, SpeciesT const &concentrations)
     {
@@ -404,6 +441,7 @@ struct ${name}
     }
 
     %endif
+    PYRO_HOST_DEVICE
     static ReactionsT get_fwd_rate_coefficients(
         TemperatureT const &temperature,
         [[maybe_unused]] SpeciesT const &concentrations)
@@ -422,6 +460,7 @@ struct ${name}
     %if bandit_mech.rate_temperature_floor is not None:
     // Kinetics reads every temperature raised to the floor below which
     // its library stops evaluating rates.
+    PYRO_HOST_DEVICE
     static TemperatureT get_rate_temperature(TemperatureT const &temperature)
     {
         %if bandit_mech.num_temp == 1:
@@ -436,6 +475,7 @@ struct ${name}
     }
 
     %endif
+    PYRO_HOST_DEVICE
     static ReactionsT get_net_rates_of_progress(
         [[maybe_unused]] TemperatureT const &temperature,
         [[maybe_unused]] SpeciesT const &concentrations)
@@ -455,6 +495,7 @@ struct ${name}
         return r_net;
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_net_production_rates(
         [[maybe_unused]] ScalarT density,
         [[maybe_unused]] TemperatureT const &temperature,
@@ -478,6 +519,7 @@ struct ${name}
 
     // jacobian[i][j] = d omega[i] / d x[j], with x = [density,
     // temperature[0..num_temperatures), mass_fractions[0..num_species)].
+    PYRO_HOST_DEVICE
     static JacobianT get_net_production_rates_jacobian(
         ScalarT density, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
@@ -498,6 +540,7 @@ struct ${name}
     %endif
     %if bandit_mech.has_nonequilibrium_energy_modes():
 <% num_vt = len(bandit_mech.pressure_relaxation_time_exprs) %>
+    PYRO_HOST_DEVICE
     static SpeciesT get_species_vibrational_energies(TemperatureT const &temperature)
     {
         SpeciesT energies;
@@ -507,6 +550,7 @@ struct ${name}
         return energies;
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_species_vibrational_specific_heats(
         TemperatureT const &temperature)
     {
@@ -517,6 +561,7 @@ struct ${name}
         return specific_heats;
     }
 
+    PYRO_HOST_DEVICE
     static std::array<ScalarT, ${num_vt}> get_pressure_relaxation_times(
         TemperatureT const &temperature)
     {
@@ -527,6 +572,7 @@ struct ${name}
         return relaxation_times;
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_vt_energy_transfer_source(
         ScalarT density, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
@@ -543,6 +589,7 @@ struct ${name}
             ;
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_translational_rotational_energy(
         TemperatureT const &temperature)
     {
@@ -553,6 +600,7 @@ struct ${name}
         return energies;
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_nasa_polynomial_vibrational_energy(
         TemperatureT const &temperature)
     {
@@ -564,6 +612,7 @@ struct ${name}
         return energies;
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_nasa_polynomial_vibrational_specific_heat(
         TemperatureT const &temperature)
     {
@@ -581,6 +630,7 @@ struct ${name}
     %if bandit_mech.cv_energy_transfer_expr is not None:
     // Chemistry-vibration (CV) transfer: the vibrational energy species
     // carry as they react.
+    PYRO_HOST_DEVICE
     static ScalarT get_cv_energy_transfer_source_from_production_rates(
         TemperatureT const &temperature, SpeciesT const &net_production_rates)
     {
@@ -592,6 +642,7 @@ struct ${name}
         return ${cgm(bandit_mech.cv_energy_transfer_expr)};
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_cv_energy_transfer_source(
         ScalarT density, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
@@ -602,6 +653,7 @@ struct ${name}
     }
 
     // Vibrational energy source: VT relaxation plus CV transfer.
+    PYRO_HOST_DEVICE
     static ScalarT get_vibrational_energy_source_from_production_rates(
         ScalarT density, TemperatureT const &temperature,
         SpeciesT const &mass_fractions, SpeciesT const &net_production_rates)
@@ -611,6 +663,7 @@ struct ${name}
                 temperature, net_production_rates);
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_vibrational_energy_source(
         ScalarT density, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
@@ -627,6 +680,7 @@ struct ${name}
     transport = bandit_mech.mixture_transport
     heavy = bandit_mech.heavy_temperature
 %>
+    PYRO_HOST_DEVICE
     static SpeciesT get_transport_mole_fractions(SpeciesT const &mass_fractions)
     {
         SpeciesT mole_fractions = get_mole_fractions(mass_fractions);
@@ -642,6 +696,7 @@ struct ${name}
 
     // Transport matrices are symmetric positive definite, so Gaussian
     // elimination needs no pivoting.
+    PYRO_HOST_DEVICE
     static SpeciesT solve_transport_system(Species2T matrix, SpeciesT solution)
     {
         for (int k = 0; k < num_species - 1; ++k) {
@@ -660,6 +715,7 @@ struct ${name}
         return solution;
     }
 
+    PYRO_HOST_DEVICE
     static Species2T get_species_binary_mass_diffusivities(
         TemperatureT const &temperature)
     {
@@ -672,6 +728,7 @@ struct ${name}
         return binary_diffusivities;
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_species_effective_diffusivities(
         ScalarT pressure, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
@@ -686,6 +743,7 @@ struct ${name}
         return diffusivities;
     }
 
+    PYRO_HOST_DEVICE
     static SpeciesT get_species_viscosities(TemperatureT const &temperature)
     {
         SpeciesT viscosities;
@@ -695,6 +753,7 @@ struct ${name}
         return viscosities;
     }
 
+    PYRO_HOST_DEVICE
     static ScalarT get_mixture_viscosity(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
@@ -713,6 +772,7 @@ struct ${name}
             ;
     }
 
+    PYRO_HOST_DEVICE
     static TemperaturesT get_mixture_thermal_conductivities(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
@@ -741,6 +801,15 @@ struct ${name}
 """, strict_undefined=True)
 
 # }}}
+
+
+def kokkos_include_directory() -> str:
+    """:returns: The directory holding ``pyrometheus_kokkos.hpp``, the
+    header that maps generated C++ over ``Kokkos::View``s. Add it to the
+    include path of a program built against Kokkos.
+    """
+    import pathlib
+    return str(pathlib.Path(__file__).parent / "include")
 
 
 class CppBanditCodeGenerator(CodeGenerator):

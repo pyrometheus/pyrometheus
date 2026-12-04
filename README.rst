@@ -70,6 +70,23 @@ py-pyrometheus``)::
       --plato-db-path PLATO_DB_PATH
                             Plato: database path (default: $PLATO_DB).
 
+Offloading generated C++ with Kokkos:
+
+The per-cell functions in generated C++ are annotated with
+``PYRO_HOST_DEVICE`` (``__host__ __device__`` under nvcc and hipcc), and
+``pyrometheus_kokkos.hpp`` maps them over ``Kokkos::View``\ s, one cell per
+thread. Add ``pyrometheus.codegen.cpp_bandit.kokkos_include_directory()``
+to the include path of a program built against Kokkos (C++20 with Kokkos 5)::
+
+    using mech_t = pyro::air5_plato<double>;
+    pyro::kokkos::result_view<&mech_t::get_net_production_rates> rates(
+        "rates", num_cells);
+    pyro::kokkos::map_cells<&mech_t::get_net_production_rates>(
+        rates, density, temperature, mass_fractions);
+
+Arguments are views, with the cell index first (an array parameter reads
+a view of one more rank), or plain scalars shared by every cell.
+
 Cite me:
 
 .. code-block:: bibtex
