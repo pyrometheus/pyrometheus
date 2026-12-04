@@ -370,6 +370,96 @@ def make_falloff_rate_coefficient(
 # }}}
 
 
+# {{{ Pressure-interpolated (PLOG) rate coefficients
+
+def pressure_expr(
+        num_species: int,
+        gas_constant: float,
+        temperature: p.ExpressionNode) -> p.ExpressionNode:
+    """Return the ideal-gas pressure, ``R * T * sum(concentrations)``,
+    in the units of *gas_constant* times those of the concentrations.
+    """
+    # TODO: staging this sum once per call, rather than inlining it in
+    # every PLOG reaction, would shrink the generated source.
+    return gas_constant * temperature * np.sum(
+        [conc[i] for i in range(num_species)]
+    )
+
+
+def plog_rate_coefficient_expr(
+        levels: List[Tuple[float, List[Dict[str, float]]]],
+        pressure: p.ExpressionNode,
+        temperature: p.ExpressionNode) -> p.ExpressionNode:
+    """Return a PLOG rate coefficient, log-linear in pressure between
+    neighboring levels and held at the end levels beyond them.
+
+    :arg levels: ``(pressure, arrhenius_terms)`` pairs in ascending,
+        distinct pressure; the terms at one level (two or more where a
+        mechanism repeats a pressure) are summed, as Cantera does. Each
+        term is a dict of ``a`` (the logarithm of the pre-exponential
+        factor), ``b`` and ``t_a``.
+    """
+    def log_arrhenius(term):
+        return term["a"] + term["b"] * log(temperature) \
+            - term["t_a"] / temperature
+
+    def log_level_rate(terms):
+        if len(terms) == 1:
+            return log_arrhenius(terms[0])
+        return log(np.sum([exp(log_arrhenius(term)) for term in terms]))
+
+    level_pressures = [float(level_pressure) for level_pressure, _ in levels]
+    log_rates = [log_level_rate(terms) for _, terms in levels]
+    if len(levels) == 1:
+        return exp(log_rates[0])
+
+    log_pressure = log(pressure)
+    log_level_pressures = [float(np.log(value)) for value in level_pressures]
+
+    def interpolated(i):
+        slope = (
+            (log_rates[i + 1] - log_rates[i])
+            / (log_level_pressures[i + 1] - log_level_pressures[i])
+        )
+        return log_rates[i] + (log_pressure - log_level_pressures[i]) * slope
+
+    # Built from the top interval down, so each If tests one boundary.
+    result = interpolated(len(levels) - 2)
+    for i in range(len(levels) - 3, -1, -1):
+        result = p.If(
+            p.Comparison(pressure, "<", level_pressures[i + 1]),
+            interpolated(i), result
+        )
+    result = p.If(
+        p.Comparison(pressure, "<=", level_pressures[0]),
+        log_rates[0],
+        p.If(
+            p.Comparison(pressure, ">=", level_pressures[-1]),
+            log_rates[-1], result
+        )
+    )
+    return exp(result)
+
+
+@dataclass
+class PlogCoefficient(RateCoefficient):
+    levels: Optional[list] = None
+    pressure: Optional[p.ExpressionNode] = None
+
+    def __post_init__(self):
+        self.expr = plog_rate_coefficient_expr(
+            self.levels, self.pressure, _temp
+        )
+
+
+def make_plog(reaction_index: int, levels, pressure) -> PlogCoefficient:
+    return PlogCoefficient(
+        reaction_index=reaction_index, levels=levels, pressure=pressure
+    )
+
+# }}}
+
+
 # {{{ Species-production and Reaction-progress Rates
 
 def mass_action_rxn_progress_rate_expr(

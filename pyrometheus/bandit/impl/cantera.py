@@ -8,6 +8,8 @@ from pyrometheus.bandit.chem_expr.kinetics import (
     reaction_progress_rate_expr,
     make_falloff_rate_coefficient,
     make_falloff_reaction,
+    make_plog,
+    pressure_expr,
     species_production_rate_expr,
     third_body_concentration_expr
 )
@@ -203,6 +205,18 @@ class CanteraMechanism(BaseMechanism):
             "t_a": rate.activation_energy / self.namespace.gas_constant
         }
 
+    def _plog_levels(self, reaction):
+        """Group a PLOG reaction's Arrhenius entries by pressure.
+        Cantera sums the entries that share a pressure, so each level
+        carries every term given at it.
+        """
+        levels = {}
+        for pressure, rate in reaction.rate.rates:
+            levels.setdefault(float(pressure), []).append(
+                self._arrhenius_params(rate)
+            )
+        return sorted(levels.items())
+
     def falloff_reaction_indices(self) -> List[int]:
         return [
             reaction_index for reaction_index in range(self.num_reactions)
@@ -217,6 +231,19 @@ class CanteraMechanism(BaseMechanism):
         if reaction_type.startswith("falloff"):
             return make_falloff_rate_coefficient(
                 reaction_index, self.falloff_index(reaction_index)
+            ), None
+        if reaction_type == "pressure-dependent-Arrhenius":
+            if not hardcode_params:
+                raise NotImplementedError(
+                    "PLOG reactions support only hardcoded rate parameters"
+                )
+            return make_plog(
+                reaction_index,
+                self._plog_levels(reaction),
+                pressure_expr(
+                    self.num_species, self.namespace.gas_constant,
+                    Variable("temperature")
+                )
             ), None
         if reaction_type not in ("Arrhenius", "three-body-Arrhenius"):
             raise NotImplementedError(
