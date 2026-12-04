@@ -111,8 +111,11 @@ def test_device_compilation_does_not_throw(spec, mech):
 
 def kokkos_compiler(root):
     """:returns: The compiler that built the Kokkos install at *root*."""
-    for config in pathlib.Path(root).glob("lib*/cmake/Kokkos/KokkosConfigCommon.cmake"):
-        found = re.search(r'set\(Kokkos_CXX_COMPILER "([^"]+)"', config.read_text())
+    configs = pathlib.Path(root).glob(
+        "lib*/cmake/Kokkos/KokkosConfigCommon.cmake")
+    for config in configs:
+        found = re.search(
+            r'set\(Kokkos_CXX_COMPILER "([^"]+)"', config.read_text())
         if found:
             return found.group(1)
     raise RuntimeError(f"no Kokkos installation at {root}")
