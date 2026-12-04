@@ -71,12 +71,14 @@ class CppSpec:
 
 
 # uiuc exercises fractional orders, sandiego three-body and Troe
-# falloff, uconn32 adds Lindemann. Plato and Mutation++ cover one, two
+# falloff, uconn32 adds Lindemann, ffcm_two adds SRI and PLOG. Plato and
+# Mutation++ cover one, two
 # and three temperatures, VT transfer, transport and an ionized mixture.
 cases = [
     CppSpec("cantera", "uiuc", ("uiuc",)),
     CppSpec("cantera", "sandiego", ("sandiego",), jacobian=True),
     CppSpec("cantera", "uconn32", ("uconn32",)),
+    CppSpec("cantera", "ffcm_two", ("ffcm_two",)),
     CppSpec("plato", "air5-empty", ("air5", "air5", "empty")),
     CppSpec("plato", "air5-TTv", ("air5", "air5", "TTv"), jacobian=True),
     CppSpec("plato", "air11-empty", ("air11", "air11_park93", "empty")),

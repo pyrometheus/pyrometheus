@@ -25,8 +25,8 @@ pytestmark = pytest.mark.skipif(
 mech_dir = pathlib.Path(__file__).parent / "mechs"
 
 # uiuc exercises fractional orders, sandiego three-body and Troe
-# falloff, uconn32 adds Lindemann.
-fortran_mechanisms = ["uiuc", "sandiego", "uconn32"]
+# falloff, uconn32 adds Lindemann, ffcm_two adds SRI and PLOG.
+fortran_mechanisms = ["uiuc", "sandiego", "uconn32", "ffcm_two"]
 
 
 @pytest.fixture(scope="module")

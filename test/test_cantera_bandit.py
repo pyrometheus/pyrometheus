@@ -30,7 +30,9 @@ mech_dir = pathlib.Path(__file__).parent / "mechs"
 # Mechanisms whose reactions are all plain Arrhenius, so their rates can
 # be compared against Cantera before three-body and falloff land.
 elementary_mechanisms = ["uiuc", "bfer"]
-all_mechanisms = elementary_mechanisms + ["sandiego", "hong", "uconn32"]
+all_mechanisms = elementary_mechanisms + [
+    "sandiego", "hong", "uconn32", "ffcm_two"
+]
 
 
 def make_mechanism(mechname):
@@ -272,7 +274,10 @@ def evaluate_composed(composed, density, temperature, mass_fractions):
     ])
 
 
-@pytest.mark.parametrize("mechname", ["sandiego", "hong", "uconn32"])
+# ffcm_two adds SRI falloff and Troe reactions with a zero
+# characteristic temperature.
+@pytest.mark.parametrize(
+    "mechname", ["sandiego", "hong", "uconn32", "ffcm_two"])
 def test_falloff_rate_coefficients_match_cantera(mechname):
     sol, mech = make_mechanism(mechname)
     sol.TPY = 1400.0, 5 * ct.one_atm, np.full(sol.n_species, 1 / sol.n_species)
@@ -295,6 +300,83 @@ def test_falloff_rate_coefficients_match_cantera(mechname):
     np.testing.assert_allclose(
         actual, sol.forward_rate_constants[indices], rtol=1e-11
     )
+
+
+def test_falloff_rejects_ambiguous_blending_parameters():
+    from pyrometheus.bandit.chem_expr.kinetics import make_falloff_reaction
+    arrhenius = {"a": 0.0, "b": 0.0, "t_a": 0.0}
+    with pytest.raises(ValueError):
+        make_falloff_reaction(
+            reaction_index=0, falloff_index=0, num_species=2,
+            high_rate_params=arrhenius, low_rate_params=arrhenius,
+            third_body_efficiencies={},
+            troe_parameters=[0.5, 1.0, 2.0, 3.0],
+            sri_parameters=[0.1, 100.0, 1000.0, 1.0, 0.0],
+        )
+
+
+# Mechanisms with pressure-dependent Arrhenius (PLOG) reactions.
+plog_mechanisms = ["ffcm_two"]
+
+# Spans below, on, between and above the PLOG pressure levels.
+plog_pressures_atm = [0.01, 0.1, 0.5, 1.0, 3.0, 7.0, 10.0, 100.0, 1000.0]
+
+
+def plog_reaction_indices(sol):
+    return [
+        index for index, reaction in enumerate(sol.reactions())
+        if reaction.reaction_type == "pressure-dependent-Arrhenius"
+    ]
+
+
+@pytest.mark.parametrize("mechname", plog_mechanisms)
+@pytest.mark.parametrize("temperature", [500.0, 900.0, 1400.0, 2500.0])
+@pytest.mark.parametrize("pressure_atm", plog_pressures_atm)
+def test_plog_rate_coefficients_match_cantera(
+        mechname, temperature, pressure_atm):
+    sol, mech = make_mechanism(mechname)
+    sol.TPY = (
+        temperature, pressure_atm * ct.one_atm,
+        np.full(sol.n_species, 1 / sol.n_species)
+    )
+    context = {
+        "temperature": sol.T,
+        "concentrations": sol.concentrations,
+        "exp": np.exp,
+        "log": np.log,
+    }
+    indices = plog_reaction_indices(sol)
+    assert indices
+    actual = [evaluate(mech.rate_coeffs[i].expr, context) for i in indices]
+    np.testing.assert_allclose(
+        actual, sol.forward_rate_constants[indices], rtol=1e-10
+    )
+
+
+@pytest.mark.parametrize("mechname", plog_mechanisms)
+def test_plog_parity_covers_repeated_pressure_levels(mechname):
+    # Cantera sums the Arrhenius terms given at one pressure; make sure
+    # the parity test above exercises reactions that rely on it.
+    sol, _ = make_mechanism(mechname)
+    assert any(
+        len({pressure for pressure, _ in sol.reaction(i).rate.rates})
+        < len(sol.reaction(i).rate.rates)
+        for i in plog_reaction_indices(sol)
+    )
+
+
+@pytest.mark.parametrize("mechname", all_mechanisms)
+def test_generated_python_divides_by_no_zero(mechname):
+    # A literal zero divisor, such as a Troe characteristic temperature
+    # of zero, is a warning in NumPy and a hazard under strict
+    # floating-point traps in Fortran.
+    sol, mech = make_mechanism(mechname)
+    gas = make_generated_gas(mech)
+    sol.TPY = 1400.0, 5 * ct.one_atm, np.full(sol.n_species, 1 / sol.n_species)
+    with np.errstate(divide="raise", invalid="raise"):
+        gas.get_net_production_rates(
+            np.array(sol.density_mass), np.array(sol.T), sol.Y
+        )
 
 
 @pytest.mark.parametrize("mechname", all_mechanisms)
