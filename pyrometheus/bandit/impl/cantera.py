@@ -251,8 +251,18 @@ class CanteraMechanism(BaseMechanism):
             )
         reaction = self.reaction(reaction_index)
         third_body = reaction.third_body
-        # Cantera reports no Troe coefficients for Lindemann reactions.
-        troe_parameters = list(reaction.rate.falloff_coeffs) or None
+        # Cantera reports no blending coefficients for Lindemann
+        # reactions; Troe and SRI are told apart by reaction type, since
+        # both report coefficients.
+        falloff_type = reaction.reaction_type.split("-", 1)[1]
+        coefficients = list(reaction.rate.falloff_coeffs) or None
+        if falloff_type not in ("Troe", "SRI", "Lindemann"):
+            raise NotImplementedError(
+                f"unsupported falloff type '{falloff_type}' in reaction "
+                f"{reaction_index}"
+            )
+        troe_parameters = coefficients if falloff_type == "Troe" else None
+        sri_parameters = coefficients if falloff_type == "SRI" else None
         return make_falloff_reaction(
             reaction_index=reaction_index,
             falloff_index=falloff_index,
@@ -265,7 +275,8 @@ class CanteraMechanism(BaseMechanism):
                 in third_body.efficiencies.items()
             },
             default_efficiency=float(third_body.default_efficiency),
-            troe_parameters=troe_parameters
+            troe_parameters=troe_parameters,
+            sri_parameters=sri_parameters
         )
 
     def make_mass_action_rate(self, reaction_index):

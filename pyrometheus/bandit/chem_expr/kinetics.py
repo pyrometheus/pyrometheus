@@ -240,6 +240,55 @@ def falloff_function_expr(
     )
 
 
+def sri_falloff_center_expr(
+        falloff_index: int,
+        sri_parameters: List[float],
+        temperature: p.ExpressionNode) -> p.ExpressionNode:
+    """Return the natural logarithm of the SRI base term,
+    ``a * exp(-b / T) + exp(-T / c)``, which the SRI blending raises to
+    the broadening power. It occupies the same staged slot as the Troe
+    center so that generated code needs no new array.
+
+    :arg sri_parameters: ``[a, b, c]`` or ``[a, b, c, d, e]``, as
+        Cantera reports them.
+    """
+    a, b, c = sri_parameters[:3]
+    return log(a * exp(-b / temperature) + exp(-temperature / c))
+
+
+def sri_falloff_factor_expr(falloff_index: int) -> p.ExpressionNode:
+    """Return the SRI exponent ``1 / (1 + log10(Pr)**2)``, zero for a
+    non-positive reduced pressure (where the blending is ``d * T**e``).
+    """
+    log_reduced_pressure = (
+        log(reduced_pressure[falloff_index]) / _log_of_ten
+    )
+    return p.If(
+        p.Comparison(reduced_pressure[falloff_index], ">", 0),
+        1 / (1 + log_reduced_pressure ** 2),
+        0
+    )
+
+
+def sri_falloff_function_expr(
+        falloff_index: int,
+        sri_parameters: List[float],
+        temperature: p.ExpressionNode) -> p.ExpressionNode:
+    """Return the SRI blending function
+    ``d * (a * exp(-b / T) + exp(-T / c))**X * T**e``.
+    """
+    d, e = sri_parameters[3:5] if len(sri_parameters) == 5 else (1.0, 0.0)
+    blending = exp(
+        falloff_factor[falloff_index] * falloff_center[falloff_index]
+    )
+    if d != 1:
+        blending = d * blending
+    if e != 0:
+        # exp/log keeps the power differentiable by chem_expr.jacobian.
+        blending = blending * exp(e * log(temperature))
+    return blending
+
+
 def falloff_rate_coefficient_expr(falloff_index: int) -> p.ExpressionNode:
     """Return the pressure-dependent forward rate coefficient, blending
     the high-pressure limit down by the reduced pressure.
@@ -260,11 +309,33 @@ def make_falloff_reaction(
         third_body_efficiencies: Dict[int, float],
         default_efficiency: float = 1.0,
         troe_parameters: Optional[List[float]] = None,
-        temperature: Optional[p.Variable] = None) -> FalloffReaction:
+        temperature: Optional[p.Variable] = None,
+        sri_parameters: Optional[List[float]] = None) -> FalloffReaction:
     """Assemble the staged pieces of one pressure-dependent reaction.
-    Lindemann reactions are those with no *troe_parameters*.
+    Lindemann reactions are those with neither *troe_parameters* nor
+    *sri_parameters*; giving both is ambiguous and raises.
     """
+    if troe_parameters is not None and sri_parameters is not None:
+        raise ValueError(
+            "a falloff reaction is either Troe or SRI, not both"
+        )
+    if sri_parameters is not None and len(sri_parameters) not in (3, 5):
+        raise ValueError(
+            "SRI parameters must be [a, b, c] or [a, b, c, d, e], got "
+            f"{len(sri_parameters)} values"
+        )
     temperature_var = temperature if temperature else _temp
+    if sri_parameters is not None:
+        center = sri_falloff_center_expr(
+            falloff_index, sri_parameters, temperature_var)
+        factor = sri_falloff_factor_expr(falloff_index)
+        blending = sri_falloff_function_expr(
+            falloff_index, sri_parameters, temperature_var)
+    else:
+        center = troe_falloff_center_expr(
+            falloff_index, troe_parameters, temperature_var)
+        factor = troe_falloff_factor_expr(falloff_index, troe_parameters)
+        blending = falloff_function_expr(falloff_index, troe_parameters)
     third_body_concentration = third_body_concentration_expr(
         num_species, third_body_efficiencies, default_efficiency
     )
@@ -279,18 +350,12 @@ def make_falloff_reaction(
             reaction_index=falloff_index, params=low_rate_params,
             temperature=temperature
         ).expr,
-        falloff_center=troe_falloff_center_expr(
-            falloff_index, troe_parameters, temperature_var
-        ),
+        falloff_center=center,
         reduced_pressure=reduced_pressure_expr(
             falloff_index, third_body_concentration
         ),
-        falloff_factor=troe_falloff_factor_expr(
-            falloff_index, troe_parameters
-        ),
-        falloff_function=falloff_function_expr(
-            falloff_index, troe_parameters
-        ),
+        falloff_factor=factor,
+        falloff_function=blending,
         rate_coefficient=falloff_rate_coefficient_expr(falloff_index),
     )
 
