@@ -99,6 +99,37 @@ def _lib_source_terms(thermochem, partial_densities, temperature):
     return omega
 
 
+def _lib_species_diffusion_fluxes(thermochem, temperature, number_density,
+                                  mole_fractions, binary_diffusivities,
+                                  driving_forces):
+    """:returns: Plato's Stefan-Maxwell mass diffusion fluxes
+    [kg/(m^2 s)], which only its C library exposes
+    (``get_species_diff_flux``, transport_flux.F90). Plato reads the
+    upper triangle of the symmetric *binary_diffusivities* [m^2/s] row by
+    row and applies no mole-fraction floor: the caller applies one, as
+    HEGEL does.
+    """
+    from plato import _lib
+    temperature = np.atleast_1d(temperature)
+    mole_fractions = np.ascontiguousarray(mole_fractions, dtype=float)
+    upper = np.ascontiguousarray(
+        np.asarray(binary_diffusivities, dtype=float)[
+            np.triu_indices(len(mole_fractions))])
+    driving_forces = np.ascontiguousarray(driving_forces, dtype=float)
+    fluxes = np.zeros(len(mole_fractions))
+    # The free-electron temperature is not read for a neutral mixture.
+    _lib._lib.get_species_diff_flux(
+        ctypes.byref(ctypes.c_double(temperature[0])),
+        ctypes.byref(ctypes.c_double(temperature[-1])),
+        ctypes.byref(ctypes.c_double(number_density)),
+        mole_fractions.ctypes.data_as(_lib._P_double),
+        upper.ctypes.data_as(_lib._P_double),
+        driving_forces.ctypes.data_as(_lib._P_double),
+        fluxes.ctypes.data_as(_lib._P_double),
+    )
+    return fluxes
+
+
 class RecordingThermochemistry:
     """Wraps a live ``plato.Thermochemistry`` and saves what it answers."""
 
@@ -125,6 +156,12 @@ class RecordingThermochemistry:
         result = _lib_source_terms(
             self._thermochem, partial_densities, temperature)
         key = _call_key("get_source", (partial_densities, temperature), {})
+        self._cassette["calls"][key] = _encode(result)
+        return result
+
+    def get_species_diff_flux(self, *args):
+        result = _lib_species_diffusion_fluxes(self._thermochem, *args)
+        key = _call_key("get_species_diff_flux", args, {})
         self._cassette["calls"][key] = _encode(result)
         return result
 
@@ -189,6 +226,9 @@ class ReplayingThermochemistry:
 
     def get_source(self, partial_densities, temperature):
         return self._replay("get_source", (partial_densities, temperature), {})
+
+    def get_species_diff_flux(self, *args):
+        return self._replay("get_species_diff_flux", args, {})
 
     def _replay(self, name, args, kwargs):
         key = _call_key(name, args, kwargs)
@@ -274,5 +314,22 @@ def plato_source_terms(oracle, partial_densities, temperature):
                            ReplayingThermochemistry)):
         return oracle.get_source(partial_densities, temperature)
     return _lib_source_terms(oracle, partial_densities, temperature)
+
+
+def plato_species_diffusion_fluxes(oracle, temperature, number_density,
+                                   mole_fractions, binary_diffusivities,
+                                   driving_forces):
+    """:returns: Plato's mass diffusion fluxes [kg/(m^2 s)] from its
+    regularized Stefan-Maxwell equations, the routine HEGEL calls for
+    ``FLUID_MASS_DIFF = STEFAN_MAXWELL``. *binary_diffusivities* is the
+    symmetric matrix of D_ij [m^2/s] and *driving_forces* holds the
+    mole-fraction gradients [1/m].
+    """
+    args = (temperature, number_density, mole_fractions,
+            binary_diffusivities, driving_forces)
+    if isinstance(oracle, (RecordingThermochemistry,
+                           ReplayingThermochemistry)):
+        return oracle.get_species_diff_flux(*args)
+    return _lib_species_diffusion_fluxes(oracle, *args)
 
 # }}}
