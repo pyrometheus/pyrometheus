@@ -743,6 +743,50 @@ struct ${name}
         return diffusivities;
     }
 
+<% stefan_maxwell = transport.stefan_maxwell %>
+    // Regularized Stefan-Maxwell equations, as Plato solves them. The
+    // mole fractions are taken as given (no floor), and the binary
+    // diffusivities are D_ij times pressure.
+    PYRO_HOST_DEVICE
+    static SpeciesT get_species_diffusion_fluxes_from_binary_diffusivities(
+        TemperatureT const &temperature, SpeciesT const &mole_fractions,
+        Species2T const &binary_diffusivities,
+        SpeciesT const &mole_fraction_gradients)
+    {
+        SpeciesT mass_fractions;
+        %for i, expr in enumerate(stefan_maxwell.mass_fractions):
+        mass_fractions[${i}] = ${cgm(expr)};
+        %endfor
+        const ScalarT inverse_average_diffusivity =
+            ${cgm(stefan_maxwell.inverse_average_diffusivity)};
+        Species2T matrix;
+        %for i, row in enumerate(stefan_maxwell.matrix):
+        %for j, expr in enumerate(row):
+        matrix[${i}][${j}] = ${cgm(expr)};
+        %endfor
+        %endfor
+        SpeciesT driving_forces;
+        for (int i = 0; i < num_species; ++i)
+            driving_forces[i] = -mole_fraction_gradients[i];
+        const SpeciesT solution = solve_transport_system(matrix, driving_forces);
+        SpeciesT fluxes;
+        %for i, expr in enumerate(stefan_maxwell.flux_factors):
+        fluxes[${i}] = (${cgm(expr)}) * solution[${i}];
+        %endfor
+        return fluxes;
+    }
+
+    PYRO_HOST_DEVICE
+    static SpeciesT get_species_diffusion_fluxes(
+        TemperatureT const &temperature, SpeciesT const &mass_fractions,
+        SpeciesT const &mole_fraction_gradients)
+    {
+        return get_species_diffusion_fluxes_from_binary_diffusivities(
+            temperature, get_transport_mole_fractions(mass_fractions),
+            get_species_binary_mass_diffusivities(temperature),
+            mole_fraction_gradients);
+    }
+
     PYRO_HOST_DEVICE
     static SpeciesT get_species_viscosities(TemperatureT const &temperature)
     {

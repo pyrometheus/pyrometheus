@@ -248,6 +248,8 @@ shared_functions = [
     "get_species_binary_mass_diffusivities",
     "get_species_effective_diffusivities", "get_species_viscosities",
     "get_mixture_viscosity", "get_mixture_thermal_conductivities",
+    "get_species_diffusion_fluxes",
+    "get_species_diffusion_fluxes_from_binary_diffusivities",
 ]
 
 # The NASA vibrational split subtracts the translational-rotational
@@ -265,19 +267,33 @@ cancellation_rtol = {
 }
 
 
+def mole_fraction_gradients(case):
+    """:returns: A mole-fraction gradient [1/m] that sums to zero."""
+    gradients = np.random.default_rng(3).normal(size=case.mech.num_species)
+    return 1e2 * (gradients - gradients.mean())
+
+
 def call_arguments(case, function, state, mass_fractions):
     density = 5e-2
+    temperature = case.temperature(state)
+    # Evaluated only for the names a function takes: the transport
+    # entries exist only where transport is generated.
     values = {
-        "density": density,
-        "temperature": case.temperature(state),
-        "mass_fractions": mass_fractions,
-        "pressure": 1e5,
-        "concentrations": case.gas.get_concentrations(density, mass_fractions),
-        "net_production_rates": case.gas.get_net_production_rates(
-            density, case.temperature(state), mass_fractions),
+        "density": lambda: density,
+        "temperature": lambda: temperature,
+        "mass_fractions": lambda: mass_fractions,
+        "pressure": lambda: 1e5,
+        "concentrations": lambda: case.gas.get_concentrations(
+            density, mass_fractions),
+        "net_production_rates": lambda: case.gas.get_net_production_rates(
+            density, temperature, mass_fractions),
+        "mole_fractions": lambda: case.gas.get_mole_fractions(mass_fractions),
+        "binary_diffusivities": lambda: np.asarray(
+            case.gas.get_species_binary_mass_diffusivities(temperature)),
+        "mole_fraction_gradients": lambda: mole_fraction_gradients(case),
     }
     names = inspect.signature(getattr(case.gas, function)).parameters
-    return [values[name] for name in names]
+    return [values[name]() for name in names]
 
 
 @pytest.mark.parametrize("state", states, ids=state_id)
@@ -543,6 +559,35 @@ def test_cpp_transport_matches_plato(case, state):
             number_density, plato_temperature, mole_fractions),
         rtol=1e-11, atol=0
     )
+
+
+@pytest.mark.parametrize("state", transport_states)
+def test_cpp_diffusion_fluxes_match_plato(case, state):
+    require(case, library="plato")
+    if not case.mech.has_transport():
+        pytest.skip("no transport generated for this mixture")
+    oracle = plato_oracle(case)
+    temperature = case.temperature(state)
+    mass_fractions = case.mass_fractions()
+    mole_fractions = np.asarray(
+        case.gas._get_transport_mole_fractions(mass_fractions))
+    gradients = mole_fraction_gradients(case)
+    pressure = 1e5
+    number_density = plato_number_density(
+        case, temperature, mole_fractions, pressure)
+    binary = oracle.binary_diffusion_coefficients(
+        number_density, np.atleast_1d(temperature), mole_fractions)
+    expected = plato_cassette.plato_species_diffusion_fluxes(
+        oracle, np.atleast_1d(temperature), number_density, mole_fractions,
+        binary, gradients)
+    for actual in (
+        case.cpp.get_species_diffusion_fluxes(
+            temperature, mass_fractions, gradients),
+        case.cpp.get_species_diffusion_fluxes_from_binary_diffusivities(
+            temperature, mole_fractions, pressure * binary, gradients),
+    ):
+        np.testing.assert_allclose(
+            actual, expected, rtol=1e-11, atol=1e-11 * np.abs(expected).max())
 
 
 @pytest.mark.parametrize("state", states, ids=state_id)
