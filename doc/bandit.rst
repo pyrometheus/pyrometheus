@@ -97,16 +97,21 @@ but by 4e-16 or less on the nodes. The parity tests use table nodes only.
 
 Plato reads the range and step of its collision-integral tables from
 the mixture file (TMIN_COLL_INT, TMAX_COLL_INT, DT_COLL_INT, by default
-200 K, 100200 K and 50 K, transport_data.F90, reported by
-``collision_integral_table_range``), and ``coll_int`` clamps the heavy
+200 K, 100200 K and 50 K, transport_data.F90, reported by Plato's Python
+interface, ``plato.Thermochemistry.collision_integral_table_range()``), and ``coll_int`` clamps the heavy
 temperature to that range before it interpolates (``apply_bound``),
 below the lowest and above the highest table temperature. bandit
 evaluates its fits at the actual temperature, so the two differ outside
-the range. For air5 with the default range and N2-O2 air, the binary
-diffusivities, and so the diffusion fluxes, differ by 0.22% at 199 K,
-12% at 150 K and 28% at 100 K. The viscosity and the thermal
-conductivities of all bandit transport functions differ by the same
-amounts. Mixtures with a lower TMAX_COLL_INT (for example 40000 K) also
+the range. Measured with live Plato for air5 TTv with the default
+range, N2-O2 air and p = 1e5 Pa, the relative differences are:
+
+- at 100 K: binary diffusivities 28%, diffusion fluxes 27%, viscosity
+  26%, translational-rotational conductivity 26%, vibrational
+  conductivity 27%.
+- at 150 K: about 12% for each of these.
+- at 199 K: 0.22% for each of these.
+
+Mixtures with a lower TMAX_COLL_INT (for example 40000 K) also
 differ above it.
 
 Building a mechanism
