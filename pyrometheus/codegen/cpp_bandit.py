@@ -128,7 +128,11 @@ class CppExpressionMapper(StringifyMapper):
             enclosing_prec, PREC_LOGICAL_OR)
 
     def map_if(self, expr, enclosing_prec, *args, **kwargs):
-        return "(%s ? %s : %s)" % (
+        # Both branches become ScalarT: with an automatic-differentiation
+        # type (such as Sacado's), they are otherwise expression templates
+        # of different types, which a conditional cannot join. For double
+        # the conversion does nothing.
+        return "(%s ? ScalarT(%s) : ScalarT(%s))" % (
             self.rec(expr.condition, PREC_IF, *args, **kwargs),
             self.rec(expr.then, PREC_IF, *args, **kwargs),
             self.rec(expr.else_, PREC_IF, *args, **kwargs),
