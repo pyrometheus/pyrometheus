@@ -1084,6 +1084,9 @@ contains
         ${real_type}, intent(out), dimension(${bandit_mech.num_species}, &
             ${bandit_mech.num_species}) :: binary_diffusivities
 
+        ${real_type} :: collision_temperature
+
+        collision_temperature = ${cgm(bandit_mech.collision_temperature_expr)}
         %for i, row in enumerate(transport.inverse_number_density_diffusivities):
         %for j, expr in enumerate(row):
         binary_diffusivities(${i+1}, ${j+1}) = ${cgm(boltzmann * heavy / expr)}
@@ -1106,7 +1109,9 @@ contains
 
         ${real_type}, dimension(${bandit_mech.num_species}) :: mole_fractions
         ${real_type} :: number_density
+        ${real_type} :: collision_temperature
 
+        collision_temperature = ${cgm(bandit_mech.collision_temperature_expr)}
         call get_transport_mole_fractions(mass_fractions, mole_fractions)
         number_density = pressure / (${float_to_fortran(boltzmann)} * &
             ${cgm(heavy)})
@@ -1124,6 +1129,9 @@ contains
         ${real_type}, intent(out), dimension(${bandit_mech.num_species}) :: &
             viscosities
 
+        ${real_type} :: collision_temperature
+
+        collision_temperature = ${cgm(bandit_mech.collision_temperature_expr)}
         %for i, expr in enumerate(transport.species_viscosities):
         viscosities(${i+1}) = ${cgm(expr)}
         %endfor
@@ -1143,7 +1151,9 @@ contains
         ${real_type}, dimension(${bandit_mech.num_species}) :: solution
         ${real_type}, dimension(${bandit_mech.num_species}, &
             ${bandit_mech.num_species}) :: matrix
+        ${real_type} :: collision_temperature
 
+        collision_temperature = ${cgm(bandit_mech.collision_temperature_expr)}
         call get_transport_mole_fractions(mass_fractions, mole_fractions)
         %for i, row in enumerate(transport.viscosity_matrix):
         %for j, expr in enumerate(row):
@@ -1170,7 +1180,9 @@ contains
         ${real_type}, dimension(${bandit_mech.num_species}) :: solution
         ${real_type}, dimension(${bandit_mech.num_species}, &
             ${bandit_mech.num_species}) :: matrix
+        ${real_type} :: collision_temperature
 
+        collision_temperature = ${cgm(bandit_mech.collision_temperature_expr)}
         call get_transport_mole_fractions(mass_fractions, mole_fractions)
         %for i, row in enumerate(transport.conductivity_matrix):
         %for j, expr in enumerate(row):

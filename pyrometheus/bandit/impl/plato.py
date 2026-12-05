@@ -842,8 +842,25 @@ class PlatoMechanism(BaseMechanism):
                 sigma_squared=sigma_squared,
                 coefficients=coefficients,
             ),
-            temperature=self.heavy_temperature,
+            temperature=self.collision_temperature,
         )
+
+    def collision_integral_temperature(self) -> p.ExpressionNode:
+        """:returns: The heavy temperature held to the range of Plato's
+        collision-integral tables, as ``coll_int`` holds it before it
+        interpolates (``apply_bound``, transport_coll_int_neut.F90). The
+        range comes from the mixture file (TMIN_COLL_INT and
+        TMAX_COLL_INT, by default 200 K and 100200 K). Only the collision
+        integrals read it; the other temperature factors of the transport
+        properties keep the actual temperature, as in Plato.
+        """
+        low, high, _ = self.namespace.__getattr__(
+            "collision_integral_table_range")()
+        temperature = self.heavy_temperature
+        return p.If(
+            p.Comparison(temperature, "<", float(low)), float(low),
+            p.If(p.Comparison(temperature, ">", float(high)), float(high),
+                 temperature))
 
     def make_internal_specific_heat_exprs(self):
         """:returns: The rotational heat capacity in the heavy-particle

@@ -545,6 +545,48 @@ def test_cpp_transport_matches_plato(case, state):
     )
 
 
+@pytest.mark.parametrize("position", range(3))
+def test_cpp_transport_outside_the_tables_matches_plato(case, position):
+    """Below and above the range of Plato's collision-integral tables,
+    which Plato's coll_int clamps the heavy temperature to."""
+    require(case, library="plato")
+    if not case.mech.has_transport():
+        pytest.skip("no transport generated for this mixture")
+    oracle = plato_oracle(case)
+    low, high, _ = oracle.collision_integral_table_range()
+    state = [(0.5 * low,) * 3, (low - 1.0,) * 3,
+             (1.2 * high, 0.1 * high, 0.1 * high)][position]
+    temperature = case.temperature(state)
+    plato_temperature = np.atleast_1d(temperature)
+    mass_fractions = case.mass_fractions()
+    mole_fractions = np.asarray(case.cpp.get_mole_fractions(mass_fractions))
+    pressure = 1e5
+    number_density = plato_number_density(
+        case, temperature, mole_fractions, pressure)
+    np.testing.assert_allclose(
+        np.asarray(case.cpp.get_species_binary_mass_diffusivities(temperature))
+        / pressure,
+        oracle.binary_diffusion_coefficients(
+            number_density, plato_temperature, mole_fractions),
+        rtol=1e-12, atol=0)
+    assert case.cpp.get_mixture_viscosity(
+        temperature, mass_fractions
+    ) == pytest.approx(oracle.viscosity(
+        number_density, plato_temperature, mole_fractions), rel=1e-11, abs=0)
+    np.testing.assert_allclose(
+        np.atleast_1d(case.cpp.get_mixture_thermal_conductivities(
+            temperature, mass_fractions)),
+        oracle.thermal_conductivities(
+            number_density, plato_temperature, mole_fractions),
+        rtol=1e-11, atol=0)
+    np.testing.assert_allclose(
+        case.cpp.get_species_effective_diffusivities(
+            pressure, temperature, mass_fractions),
+        oracle.effective_diffusion_coefficients(
+            number_density, plato_temperature, mole_fractions),
+        rtol=1e-11, atol=0)
+
+
 @pytest.mark.parametrize("state", states, ids=state_id)
 def test_cpp_production_rates_match_plato(case, state):
     # Ionized kinetics is a known gap of the bandit port itself; see

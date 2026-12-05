@@ -228,3 +228,43 @@ def test_rate_temperature_floor_of_plato_mixtures():
 
 def test_mechanism_reads_rate_temperature_floor(mech):
     assert mech.rate_temperature_floor == 350.0
+
+
+# --- Collision-integral temperature ---
+
+class _TableRange:
+    """Answers as Plato with a mixture file that sets its own
+    collision-integral table range, as mars14 sets TMAX_COLL_INT, and
+    passes every other question to *namespace*."""
+
+    def __init__(self, namespace, low, high):
+        self.namespace = namespace
+        self.range = (low, high, 50.0)
+
+    def __getattr__(self, name, *args):
+        if name == "collision_integral_table_range":
+            return lambda: self.range
+        if args:
+            return self.namespace.__getattr__(name, *args)
+        return getattr(self.namespace, name)
+
+
+@pytest.mark.parametrize("low, high", [(200.0, 100200.0), (300.0, 40000.0)])
+def test_collision_temperature_follows_the_mixture_table_range(
+        mech, low, high, monkeypatch):
+    from pymbolic import evaluate
+    monkeypatch.setattr(mech, "namespace",
+                        _TableRange(mech.namespace, low, high))
+    # Build the transport again, as the constructor does, so that the
+    # range reaches the expression the generators read.
+    monkeypatch.setattr(mech, "mixture_transport", None)
+    monkeypatch.setattr(mech, "collision_temperature_expr", None)
+    monkeypatch.setattr(mech, "pair_collision_integrals", None)
+    mech.make_transport()
+    expr = mech.collision_temperature_expr
+    for temperature, expected in [(0.5 * low, low), (low - 1.0, low),
+                                  (low, low), (0.5 * (low + high),
+                                               0.5 * (low + high)),
+                                  (high, high), (high + 1.0, high),
+                                  (2.0 * high, high)]:
+        assert evaluate(expr, {"temperature": temperature}) == expected

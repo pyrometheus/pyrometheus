@@ -44,6 +44,25 @@ NASA fits were recorded with Plato's ``python-interface`` branch at
 mixture thermal conductivities of air5 above 20000 K were recorded
 again that way, as the earlier ones predate that commit.
 
+As Plato does, the generated transport evaluates the collision integrals
+at the heavy temperature held to the range of Plato's collision-integral
+tables. The range comes from the mixture file (TMIN_COLL_INT and
+TMAX_COLL_INT, by default 200 K and 100200 K), so cold free streams and
+walls below 200 K get Plato's transport properties. Generated transport
+functions compute that temperature once, as ``collision_temperature``.
+At exactly the highest table temperature Plato's ``coll_int`` reads one
+entry past the end of its tables, with weight zero; bandit returns the
+values at that temperature. For ionized mixtures, which bandit does not
+port yet, Plato also holds the electron temperature to the range
+(``coll_int_ion``), and a port would have to do the same.
+
+The parity tests outside the table range were recorded, and pass live,
+with Plato's ``python-interface`` branch at 708bc5b plus main's commit
+85a9067 (clamp-and-extrapolate of the NASA fits, in Plato main since its
+pull request 27, so the Plato HEGEL uses). Without 85a9067 Plato
+extrapolates the NASA fits below 200 K, and its thermal conductivities
+at those states differ from bandit by up to 99.98%.
+
 With Plato's ionized mixtures (``air11``), the generated kinetics leave
 the electron out of electron-impact reactions and evaluate their reverse
 rates at the heavy temperature; electron energy terms and ionized
