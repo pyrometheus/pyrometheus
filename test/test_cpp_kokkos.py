@@ -128,6 +128,27 @@ functions_to_map = {
     "get_mixture_internal_energy_mass": ("temperature", "mass_fractions"),
     "get_net_production_rates": ("density", "temperature", "mass_fractions"),
     "get_vibrational_energy_source": ("density", "temperature", "mass_fractions"),
+    "get_species_diffusion_fluxes": (
+        "temperature", "mass_fractions", "mole_fraction_gradients"),
+    "get_species_diffusion_fluxes_from_binary_diffusivities": (
+        "temperature", "mole_fractions", "binary_diffusivities",
+        "mole_fraction_gradients"),
+}
+
+
+def mole_fraction_gradient_values(num_species):
+    """:returns: A mole-fraction gradient [1/m] that every cell shares.
+    It sums to zero."""
+    values = 100.0 * np.arange(1, num_species + 1)
+    return values - values.mean()
+
+
+# Per-cell inputs that some mapped functions take, made by mapping other
+# generated functions first.
+derived_inputs = {
+    "mole_fractions": ("get_mole_fractions", "mass_fractions"),
+    "binary_diffusivities": (
+        "get_species_binary_mass_diffusivities", "temperature"),
 }
 
 driver_tpl = """
@@ -186,6 +207,7 @@ int main(int argc, char **argv)
         read_cells(temperature, in);
         read_cells(mass_fractions, in);
         const double pressure = 1.0e5;
+{prelude}
 
         std::cout << std::setprecision(17);
 {calls}
@@ -204,18 +226,38 @@ call_tpl = """
 """
 
 
-def driver_source(struct_name, names):
+prelude_tpl = """
+        pk::result_view<&mech_t::{function}> {name}("{name}", num_cells);
+        pk::map_cells<&mech_t::{function}>({name}, {argument});
+"""
+
+
+def driver_source(struct_name, names, num_species):
+    used = {argument for name in names for argument in functions_to_map[name]}
+    prelude = ""
+    if "mole_fraction_gradients" in used:
+        prelude += (
+            "        const mech_t::SpeciesT mole_fraction_gradients = {"
+            + ", ".join(repr(float(value)) for value in
+                        mole_fraction_gradient_values(num_species))
+            + "};\n")
+    for name, (function, argument) in derived_inputs.items():
+        if name in used:
+            prelude += prelude_tpl.format(
+                name=name, function=function, argument=argument)
     calls = ""
     for name in names:
         arguments = functions_to_map[name]
         calls += call_tpl.format(name=name, arguments=", ".join(arguments))
     return driver_tpl.format(
-        header_name=f"{struct_name}.hpp", struct_name=struct_name, calls=calls)
+        header_name=f"{struct_name}.hpp", struct_name=struct_name,
+        prelude=prelude, calls=calls)
 
 
-def build_driver(tmp_path, root, header, struct_name, names):
+def build_driver(tmp_path, root, header, struct_name, names, num_species):
     (tmp_path / f"{struct_name}.hpp").write_text(header)
-    (tmp_path / "driver.cpp").write_text(driver_source(struct_name, names))
+    (tmp_path / "driver.cpp").write_text(
+        driver_source(struct_name, names, num_species))
     (tmp_path / "CMakeLists.txt").write_text(f"""
 cmake_minimum_required(VERSION 3.18)
 project(pyro_kokkos_driver CXX)
@@ -282,7 +324,8 @@ def test_kokkos_map_matches_generated_python(spec, mech, backend, tmp_path):
     names = [name for name in functions_to_map if hasattr(gas, name)]
     assert "get_net_production_rates" in names
 
-    driver = build_driver(tmp_path, kokkos_root, header, "kokkos_mech", names)
+    driver = build_driver(tmp_path, kokkos_root, header, "kokkos_mech", names,
+                          mech.num_species)
     inputs = tmp_path / "inputs.txt"
     density, temperature, mass_fractions = write_inputs(inputs, mech)
     results = run_driver(driver, inputs, kokkos_launchers[backend])
@@ -294,6 +337,12 @@ def test_kokkos_map_matches_generated_python(spec, mech, backend, tmp_path):
             temperature=(temperature[cell] if mech.num_temp > 1
                          else temperature[cell, 0]),
             mass_fractions=mass_fractions[cell])
+        for name, (function, argument) in derived_inputs.items():
+            if hasattr(gas, function):
+                values[name] = np.asarray(
+                    getattr(gas, function)(values[argument]))
+        values["mole_fraction_gradients"] = mole_fraction_gradient_values(
+            mech.num_species)
         for name in names:
             expected = np.asarray(getattr(gas, name)(
                 *[values[argument] for argument in functions_to_map[name]]),
