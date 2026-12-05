@@ -49,6 +49,19 @@ the electron out of electron-impact reactions and evaluate their reverse
 rates at the heavy temperature; electron energy terms and ionized
 transport are not generated. For ions and electrons, use Mutation++.
 
+For neutral mixtures, Plato's transport includes the mass diffusion
+fluxes of its regularized Stefan-Maxwell equations, the model HEGEL
+uses with ``FLUID_MASS_DIFF = STEFAN_MAXWELL``.
+``get_species_diffusion_fluxes(temperature, mass_fractions,
+mole_fraction_gradients)`` returns them in kg/(m^2 s), driven by the
+mole-fraction gradients only (no pressure or thermal diffusion). The
+Stefan-Maxwell matrix is regularized with the mass conservation
+constraint, so the fluxes sum to zero when the gradients do.
+``get_species_diffusion_fluxes_from_binary_diffusivities`` takes the
+mole fractions as given, with no floor, and the binary diffusivities
+(D_ij times pressure), so that a flow solver can apply its own floor and
+face averages.
+
 Building a mechanism
 --------------------
 
