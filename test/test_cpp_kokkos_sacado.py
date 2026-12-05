@@ -364,7 +364,7 @@ def seed_columns(num_temp, num_species):
 
 def central_differences(gas, functions, row, num_temp, num_species):
     """:returns: ``{name: (num_entries, num_seeds)}`` of central
-    differences, and the step of each seed."""
+    differences, and the value of each seed (the step is 1e-6 of it)."""
     columns, seed_values = [], []
     for index in seed_columns(num_temp, num_species):
         step = 1e-6 * row[index]
@@ -472,7 +472,11 @@ def test_sacado_kernel_matches_double_and_differences(mech, tmp_path):
             # Sacado's expression templates may order some operations
             # differently from double. Relative to the largest term (for
             # the energy split, the subtracted translational-rotational
-            # energy) every case agrees to 1e-12.
+            # energy) every case agrees to 1e-12. Relative to the largest
+            # entry, as before term_magnitudes, the electron's near-zero
+            # vibrational energy and heat capacity of air11 fail 1e-12
+            # (6e-7 J/kg and 3e-9 J/(kg K) of round-off from 1e11 J/kg
+            # terms): that was the 2.5e-12 seen earlier.
             np.testing.assert_allclose(
                 fad[:, 0], value, rtol=1e-12, atol=1e-12 * scale,
                 err_msg=f"{name}, cell {cell}, Fad value")

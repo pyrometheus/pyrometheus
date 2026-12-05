@@ -223,6 +223,7 @@ header_tpl = Template("""
 // size>, before this header is included. Kokkos::Array, for example, has
 // device member functions; std::array's are constexpr host functions,
 // which nvcc calls from device code only with --expt-relaxed-constexpr.
+// Every translation unit of a program must see the same PYRO_ARRAY.
 #ifndef PYRO_ARRAY
 #define PYRO_ARRAY std::array
 #endif
