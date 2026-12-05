@@ -213,9 +213,9 @@ struct ${name}
     PYRO_HOST_DEVICE
     static ScalarT get_specific_gas_constant(SpeciesT const &mass_fractions)
     {
-        return gas_constant * (
+        return ${gas_constant} * (
             %for i in range(bandit_mech.num_species):
-            + inv_molecular_weights[${i}] * mass_fractions[${i}]
+            + ${inverse_weight(i)} * mass_fractions[${i}]
             %endfor
         );
     }
@@ -225,7 +225,7 @@ struct ${name}
     {
         return 1.0 / (
             %for i in range(bandit_mech.num_species):
-            + inv_molecular_weights[${i}] * mass_fractions[${i}]
+            + ${inverse_weight(i)} * mass_fractions[${i}]
             %endfor
         );
     }
@@ -237,7 +237,7 @@ struct ${name}
         SpeciesT mole_fractions;
         %for i in range(bandit_mech.num_species):
         mole_fractions[${i}] =
-            inv_molecular_weights[${i}] * mass_fractions[${i}] * mix_mol_weight;
+            ${inverse_weight(i)} * mass_fractions[${i}] * mix_mol_weight;
         %endfor
         return mole_fractions;
     }
@@ -265,7 +265,7 @@ struct ${name}
         SpeciesT concentrations;
         %for i in range(bandit_mech.num_species):
         concentrations[${i}] =
-            density * mass_fractions[${i}] * inv_molecular_weights[${i}];
+            density * mass_fractions[${i}] * ${inverse_weight(i)};
         %endfor
         return concentrations;
     }
@@ -276,7 +276,7 @@ struct ${name}
     {
         return (
             %for i in range(bandit_mech.num_species):
-            + inv_molecular_weights[${i}] * mass_fractions[${i}]
+            + ${inverse_weight(i)} * mass_fractions[${i}]
                 * spec_property[${i}]
             %endfor
         );
@@ -334,7 +334,7 @@ struct ${name}
     static ScalarT get_mixture_specific_heat_cp_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
-        return gas_constant * get_mass_average_property(
+        return ${gas_constant} * get_mass_average_property(
             mass_fractions, get_species_specific_heats_cp_r(temperature));
     }
 
@@ -342,7 +342,7 @@ struct ${name}
     static ScalarT get_mixture_specific_heat_cv_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
-        return gas_constant * get_mass_average_property(
+        return ${gas_constant} * get_mass_average_property(
             mass_fractions, get_species_specific_heats_cv_r(temperature));
     }
 
@@ -350,7 +350,7 @@ struct ${name}
     static ScalarT get_mixture_enthalpy_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
-        return gas_constant * ${temperature_leading_term(bandit_mech)}
+        return ${gas_constant} * ${temperature_leading_term(bandit_mech)}
             * get_mass_average_property(
                 mass_fractions, get_species_enthalpies_rt(temperature));
     }
@@ -359,7 +359,7 @@ struct ${name}
     static ScalarT get_mixture_internal_energy_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
-        return gas_constant * ${temperature_leading_term(bandit_mech)}
+        return ${gas_constant} * ${temperature_leading_term(bandit_mech)}
             * get_mass_average_property(
                 mass_fractions, get_species_internal_energies_rt(temperature));
     }
@@ -854,6 +854,12 @@ class CppBanditCodeGenerator(CodeGenerator):
             rate_temperature=bandit_mech.rate_temperature_name,
             str_np=str_np,
             float_to_cpp=float_to_cpp,
+            # Device code cannot read host constants such as the static
+            # constexpr members, so function bodies spell them as
+            # literals, the same decimal strings as the members.
+            gas_constant=float_to_cpp(bandit_mech.namespace.gas_constant),
+            inverse_weight=lambda i: float_to_cpp(
+                (1 / bandit_mech.molecular_weights)[i]),
             boltzmann=transport_boltzmann,
             temperature_type=temperature_type,
             temperature_leading_term=temperature_leading_term,
