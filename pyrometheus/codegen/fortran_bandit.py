@@ -1116,6 +1116,75 @@ contains
 
     end subroutine get_species_effective_diffusivities
 
+<% stefan_maxwell = transport.stefan_maxwell %>
+    ! Regularized Stefan-Maxwell equations, as Plato solves them. The
+    ! mole fractions are taken as given (no floor), and the binary
+    ! diffusivities are D_ij times pressure.
+    subroutine get_species_diffusion_fluxes_from_binary_diffusivities( &
+        & temperature, mole_fractions, binary_diffusivities, &
+        & mole_fraction_gradients, fluxes)
+
+        GPU_ROUTINE(get_species_diffusion_fluxes_from_binary_diffusivities)
+
+        ${temperature_decl(real_type, bandit_mech)}
+        ${real_type}, intent(in),  dimension(${bandit_mech.num_species}) :: &
+            mole_fractions
+        ${real_type}, intent(in), dimension(${bandit_mech.num_species}, &
+            ${bandit_mech.num_species}) :: binary_diffusivities
+        ${real_type}, intent(in),  dimension(${bandit_mech.num_species}) :: &
+            mole_fraction_gradients
+        ${real_type}, intent(out), dimension(${bandit_mech.num_species}) :: &
+            fluxes
+
+        ${real_type}, dimension(${bandit_mech.num_species}) :: mass_fractions
+        ${real_type}, dimension(${bandit_mech.num_species}) :: solution
+        ${real_type}, dimension(${bandit_mech.num_species}, &
+            ${bandit_mech.num_species}) :: matrix
+        ${real_type} :: inverse_average_diffusivity
+
+        %for i, expr in enumerate(stefan_maxwell.mass_fractions):
+        mass_fractions(${i+1}) = ${cgm(expr)}
+        %endfor
+        inverse_average_diffusivity = &
+            ${cgm(stefan_maxwell.inverse_average_diffusivity)}
+        %for i, row in enumerate(stefan_maxwell.matrix):
+        %for j, expr in enumerate(row):
+        matrix(${i+1}, ${j+1}) = ${cgm(expr)}
+        %endfor
+        %endfor
+        call solve_transport_system(matrix, -mole_fraction_gradients, solution)
+        %for i, expr in enumerate(stefan_maxwell.flux_factors):
+        fluxes(${i+1}) = (${cgm(expr)}) * solution(${i+1})
+        %endfor
+
+    end subroutine get_species_diffusion_fluxes_from_binary_diffusivities
+
+    subroutine get_species_diffusion_fluxes(temperature, mass_fractions, &
+        & mole_fraction_gradients, fluxes)
+
+        GPU_ROUTINE(get_species_diffusion_fluxes)
+
+        ${temperature_decl(real_type, bandit_mech)}
+        ${real_type}, intent(in),  dimension(${bandit_mech.num_species}) :: &
+            mass_fractions
+        ${real_type}, intent(in),  dimension(${bandit_mech.num_species}) :: &
+            mole_fraction_gradients
+        ${real_type}, intent(out), dimension(${bandit_mech.num_species}) :: &
+            fluxes
+
+        ${real_type}, dimension(${bandit_mech.num_species}) :: mole_fractions
+        ${real_type}, dimension(${bandit_mech.num_species}, &
+            ${bandit_mech.num_species}) :: binary_diffusivities
+
+        call get_transport_mole_fractions(mass_fractions, mole_fractions)
+        call get_species_binary_mass_diffusivities(temperature, &
+            & binary_diffusivities)
+        call get_species_diffusion_fluxes_from_binary_diffusivities( &
+            & temperature, mole_fractions, binary_diffusivities, &
+            & mole_fraction_gradients, fluxes)
+
+    end subroutine get_species_diffusion_fluxes
+
     subroutine get_species_viscosities(temperature, viscosities)
 
         GPU_ROUTINE(get_species_viscosities)

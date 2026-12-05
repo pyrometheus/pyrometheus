@@ -21,7 +21,10 @@ from fortran_build import (
     toolchain_reason,
 )
 
-from plato_cassette import plato_available, plato_db_path, plato_source_terms
+from plato_cassette import (
+    plato_available, plato_db_path, plato_source_terms,
+    plato_species_diffusion_fluxes,
+)
 
 try:
     if not plato_available():
@@ -161,6 +164,36 @@ def test_fortran_effective_diffusivities_match_plato(case, state, composition):
     actual = case.module.get_species_effective_diffusivities(
         pressure, temperature, case.mass_fractions(composition))
     np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=0)
+
+
+@pytest.mark.parametrize("composition", mole_fraction_sets)
+@pytest.mark.parametrize("state", states)
+def test_fortran_diffusion_fluxes_match_plato(case, state, composition):
+    temperature = case.temperature(state)
+    raw_mole_fractions = case.mole_fractions(composition)
+    # Plato's transport floor, which the generated code applies too.
+    floor = case.oracle.mole_fraction_tolerance()
+    shifted = raw_mole_fractions + floor
+    mole_fractions = shifted / shifted.sum()
+    # From this composition towards the dissociated one over a millimetre.
+    gradients = (case.mole_fractions("dissociated")
+                 - case.mole_fractions("atomic")) / 1e-3
+    pressure = 1e5
+    number_density = case.number_density(temperature, mole_fractions, pressure)
+    binary = case.oracle.binary_diffusion_coefficients(
+        number_density, np.atleast_1d(temperature), mole_fractions)
+    expected = plato_species_diffusion_fluxes(
+        case.oracle, np.atleast_1d(temperature), number_density,
+        mole_fractions, binary, gradients)
+    for actual in (
+        case.module.get_species_diffusion_fluxes(
+            temperature, case.mass_fractions(composition), gradients),
+        case.module.get_species_diffusion_fluxes_from_binary_diffusivities(
+            temperature, mole_fractions, pressure * binary, gradients),
+    ):
+        np.testing.assert_allclose(
+            actual, expected, rtol=1e-11,
+            atol=1e-11 * np.abs(expected).max())
 
 
 # (Th, Tv) out of vibrational equilibrium, frozen and hot.
