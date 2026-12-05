@@ -473,11 +473,15 @@ class Thermochemistry:
             mole_fraction_gradients):
         # Regularized Stefan-Maxwell equations, as Plato solves them for a
         # neutral mixture whose chemical components are its species (grouped or
-        # state-to-state levels are not supported). The mole fractions are taken
-        # as given (no floor), and the binary diffusivities are D_ij times
-        # pressure. HEGEL's face flux is this function with the face mole
-        # fractions floored at 1e-15 and, since HEGEL averages the cell D_ij in
-        # m^2/s, B_face = p_f * 0.5 * (B_L / p_L + B_R / p_R).
+        # state-to-state levels are not supported). The mole fractions are used
+        # as given (no shift), and the binary diffusivities are D_ij times
+        # pressure. HEGEL's face flux (NS_NLTE_diff_flux.F90, mass_diff_flux_SM)
+        # is this function with: the pressure p_f, the temperatures and the mole
+        # fractions averaged over the face stencil (the wall state on a
+        # gas-surface-interaction wall face), the mole fractions then shifted by
+        # 1e-15 and renormalized, and, from the two neighbour cells L and R only,
+        # B_face = p_f * 0.5 * (B_L / p_L + B_R / p_R), as HEGEL averages the
+        # cell D_ij in m^2/s.
         mass_fractions = self._pyro_make_array([
             %for expr in stefan_maxwell.mass_fractions:
             ${cgm(expr)},

@@ -1547,14 +1547,14 @@ def test_jax_transport_matches_plato(case):
 
 # {{{ Stefan-Maxwell diffusion
 
-# "trace" holds the atoms at exactly zero, so the mole-fraction floor
+# "trace" holds the atoms at exactly zero, so the mole-fraction shift
 # alone keeps them in the Stefan-Maxwell system.
 diffusion_compositions = transport_compositions + ["trace"]
-# HEGEL floors face mole fractions at FLUID_X_TOL = 1e-15
-# (data_fluid_model.F90) before it calls Plato's Stefan-Maxwell solver
-# (NS_NLTE_diff_flux.F90, mass_diff_flux_SM); Plato's own transport
-# coefficients use X_TOL = 1e-14.
-mole_fraction_floors = [1e-15, 1e-14]
+# HEGEL adds FLUID_X_TOL = 1e-15 (data_fluid_model.F90) to every face
+# mole fraction and renormalizes before it calls Plato's Stefan-Maxwell
+# solver (NS_NLTE_diff_flux.F90, mass_diff_flux_SM). Plato's own
+# transport coefficients use X_TOL = 1e-14 the same way.
+mole_fraction_shifts = [1e-15, 1e-14]
 
 
 def diffusion_mole_fractions(case, composition):
@@ -1566,9 +1566,10 @@ def diffusion_mole_fractions(case, composition):
     return mole_fractions
 
 
-def floor_mole_fractions(mole_fractions, floor):
-    """HEGEL's comp_tol (fluid_model_nlte_utils.F90) and Plato's."""
-    shifted = mole_fractions + floor
+def shift_mole_fractions(mole_fractions, shift):
+    """Adds *shift* to every mole fraction and renormalizes, as HEGEL's
+    comp_tol (fluid_model_nlte_utils.F90) and Plato's do."""
+    shifted = mole_fractions + shift
     return shifted / shifted.sum()
 
 
@@ -1603,17 +1604,17 @@ def assert_fluxes_close(actual, expected, rtol):
 
 
 @block("transport")
-@pytest.mark.parametrize("floor", mole_fraction_floors)
+@pytest.mark.parametrize("shift", mole_fraction_shifts)
 @pytest.mark.parametrize("composition", diffusion_compositions)
 @pytest.mark.parametrize("state", transport_states)
 def test_diffusion_fluxes_from_binary_diffusivities_match_plato(
-        case, state, composition, floor):
+        case, state, composition, shift):
     require(case, plato_thermo=True)
     fluxes_from = (
         case.gas.get_species_diffusion_fluxes_from_binary_diffusivities)
     temperature = case.temperature(state)
-    mole_fractions = floor_mole_fractions(
-        diffusion_mole_fractions(case, composition), floor)
+    mole_fractions = shift_mole_fractions(
+        diffusion_mole_fractions(case, composition), shift)
     gradients = mole_fraction_gradients(case, composition)
     pressure = 1e5
     expected, binary = plato_diffusion_fluxes(
@@ -1634,7 +1635,7 @@ def test_diffusion_fluxes_match_plato(case, state, composition):
     raw_mole_fractions = diffusion_mole_fractions(case, composition)
     weighted = raw_mole_fractions * case.gas.molecular_weights
     mass_fractions = weighted / weighted.sum()
-    mole_fractions = floor_mole_fractions(
+    mole_fractions = shift_mole_fractions(
         raw_mole_fractions, case.oracle.mole_fraction_tolerance())
     gradients = mole_fraction_gradients(case, composition)
     expected, _ = plato_diffusion_fluxes(

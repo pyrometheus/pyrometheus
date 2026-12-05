@@ -106,8 +106,8 @@ def _lib_species_diffusion_fluxes(thermochem, temperature, number_density,
     [kg/(m^2 s)], which only its C library exposes
     (``get_species_diff_flux``, transport_flux.F90). Plato reads the
     upper triangle of the symmetric *binary_diffusivities* [m^2/s] row by
-    row and applies no mole-fraction floor: the caller applies one, as
-    HEGEL does.
+    row and does not shift the mole fractions: the caller adds a small
+    value to each and renormalizes, as HEGEL does.
     """
     from plato import _lib
     temperature = np.atleast_1d(temperature)

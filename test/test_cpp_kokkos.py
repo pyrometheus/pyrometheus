@@ -11,6 +11,12 @@ thread. Two layers are checked:
   Python that bandit generates from the same mechanism.
 
 The Kokkos tests are skipped when ``$PYRO_KOKKOS_ROOT`` is not set.
+
+CI does not set these variables, so these tests run only by hand. The
+program is built with the compiler recorded in the Kokkos install. When
+that is an MPI wrapper (mpicxx), its compiler variable (OMPI_CXX for Open MPI) must
+name the compiler that built Kokkos, for example clang++ for an Apple
+Clang build.
 """
 
 import os

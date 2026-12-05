@@ -171,9 +171,10 @@ def test_fortran_effective_diffusivities_match_plato(case, state, composition):
 def test_fortran_diffusion_fluxes_match_plato(case, state, composition):
     temperature = case.temperature(state)
     raw_mole_fractions = case.mole_fractions(composition)
-    # Plato's transport floor, which the generated code applies too.
-    floor = case.oracle.mole_fraction_tolerance()
-    shifted = raw_mole_fractions + floor
+    # Plato's transport shift (added to every mole fraction, then
+    # renormalized), which the generated code applies too.
+    shift = case.oracle.mole_fraction_tolerance()
+    shifted = raw_mole_fractions + shift
     mole_fractions = shifted / shifted.sum()
     # One gradient for every composition: from the atomic composition to
     # the dissociated one over a millimetre. It sums to zero.
