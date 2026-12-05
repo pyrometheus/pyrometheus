@@ -17,6 +17,12 @@ The program needs a Kokkos install (``$PYRO_KOKKOS_ROOT``, as for
 ``test_cpp_kokkos``) and Trilinos' Sacado headers
 (``$PYRO_SACADO_ROOT``, the install prefix holding
 ``include/Sacado.hpp``). Without them those tests are skipped.
+
+CI does not set these variables, so the program runs only by hand. It is
+built with the compiler recorded in the Kokkos install. When that is an
+MPI wrapper (mpicxx), its compiler variable (OMPI_CXX for Open MPI) must
+name the compiler that built Kokkos, for example clang++ for an Apple
+Clang build.
 """
 
 import inspect

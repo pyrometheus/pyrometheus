@@ -87,6 +87,20 @@ to the include path of a program built against Kokkos (C++20 with Kokkos 5)::
 Arguments are views, with the cell index first (an array parameter reads
 a view of one more rank), or plain scalars shared by every cell.
 
+The scalar type is a template parameter, so the same functions run with a
+forward automatic-differentiation type, such as
+``pyro::air5_plato<Sacado::Fad::SFad<double, 3>>``, also inside kernels:
+conditional expressions convert both branches to the scalar type, and
+function bodies spell the mechanism constants as literals instead of
+reading the host ``static constexpr`` members. ``test_cpp_kokkos_sacado``
+checks this when ``$PYRO_KOKKOS_ROOT`` and ``$PYRO_SACADO_ROOT`` are set.
+
+Under nvcc, build with ``--expt-relaxed-constexpr``: the generated code
+indexes ``std::array``, whose members are ``constexpr`` host functions.
+Without the flag nvcc only warns (``#20013-D``), and on an H100 (CUDA
+12.6, Kokkos 5.2.1) a kernel that calls a generated function then does
+not run, with no error reported.
+
 Cite me:
 
 .. code-block:: bibtex
