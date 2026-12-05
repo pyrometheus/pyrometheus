@@ -5,13 +5,19 @@ automatic-differentiation type as ``ScalarT``, inside device kernels.
 Two layers are checked:
 
 * the generated header: every conditional joins two ``ScalarT`` branches
-  (expression templates of different types cannot be joined), and no
+  (expression templates of different types cannot be joined), no
   function body reads a host constant (a static ``constexpr`` member),
-  which device code cannot do;
-* a Kokkos program that evaluates every generated function with
-  ``Sacado::Fad::SFad`` in a kernel, seeded with the temperatures and the
-  density. Values must equal the ``double`` instantiation, and
-  derivatives must match central differences of the generated Python.
+  which device code cannot do, and every per-cell array is a
+  ``PYRO_ARRAY``;
+* a Kokkos program, built with ``PYRO_ARRAY`` set to ``Kokkos::Array``,
+  that evaluates in a kernel every generated function it can call from
+  the state alone (density, temperatures, mass fractions, pressure,
+  concentrations and production rates made from them), with ``double``
+  and with ``Sacado::Fad::SFad`` seeded with the temperatures, the
+  density and every mass fraction. Values must equal the ``double``
+  instantiation, and every derivative must match a central difference of
+  the generated Python. The temperature inversion (``get_temperature``)
+  takes an energy and is not among them.
 
 The program needs a Kokkos install (``$PYRO_KOKKOS_ROOT``, as for
 ``test_cpp_kokkos``) and Trilinos' Sacado headers
@@ -45,6 +51,8 @@ sacado_root = os.environ.get("PYRO_SACADO_ROOT")
 cases = [
     CppSpec("plato", "air5-TTv", ("air5", "air5", "TTv")),
     CppSpec("plato", "air5-empty", ("air5", "air5", "empty")),
+    CppSpec("plato", "air11-TTv", ("air11", "air11_park93", "TTv")),
+    CppSpec("plato", "air11-TTvTe", ("air11", "air11_park93", "TTvTe")),
     CppSpec("cantera", "sandiego", ("sandiego",)),
 ]
 
@@ -88,13 +96,21 @@ def test_function_bodies_read_no_host_constants(mech):
         assert re.search(rf"(?<![\w.]){constant}(?!\w)", bodies) is None, \
             constant
 
+
+def test_per_cell_arrays_are_the_array_hook(mech):
+    header = CppBanditCodeGenerator.generate("array_hook", mech)
+    assert "#ifndef PYRO_ARRAY\n#define PYRO_ARRAY std::array\n#endif" in header
+    # Only the host constants (weights, names) keep std::array.
+    for line in header.splitlines():
+        if "std::array<" in line:
+            assert "static constexpr std::array<" in line, line
+
 # }}}
 
 
 # {{{ Sacado in a Kokkos kernel
 
-# The arguments a kernel can supply; derivatives are seeded with respect
-# to the temperatures and the density.
+# The arguments a kernel can supply.
 kernel_arguments = {
     "density": "density",
     "temperature": "temperature",
@@ -109,12 +125,13 @@ driver_tpl = """
 #include <Kokkos_Core.hpp>
 #include <Sacado.hpp>
 #define PYRO_HOST_DEVICE KOKKOS_INLINE_FUNCTION
+#define PYRO_ARRAY Kokkos::Array
 #include "{header_name}"
 
-#include <array>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <type_traits>
 
 constexpr int num_seeds = {num_seeds};
 using fad_t = Sacado::Fad::SFad<double, num_seeds>;
@@ -136,12 +153,13 @@ KOKKOS_INLINE_FUNCTION void store(out_t const &out, int cell, int &k,
 
 template <class T, std::size_t N>
 KOKKOS_INLINE_FUNCTION void store(out_t const &out, int cell, int &k,
-                                  std::array<T, N> const &values)
+                                  Kokkos::Array<T, N> const &values)
 {{
     for (std::size_t i = 0; i < N; ++i)
         store(out, cell, k, values[i]);
 }}
 
+// Seeds: the temperatures, then the density, then every mass fraction.
 template <class S>
 struct evaluate
 {{
@@ -152,15 +170,17 @@ struct evaluate
     KOKKOS_INLINE_FUNCTION void operator()(int cell) const
     {{
         constexpr int num_temp = mech_t::num_temperatures;
-        std::array<S, num_temp> temperatures;
+        constexpr int num_species = mech_t::num_species;
+        Kokkos::Array<S, num_temp> temperatures;
         for (int t = 0; t < num_temp; ++t)
             temperatures[t] = seed(t, state(cell, 1 + t));
         typename mech_t::TemperatureT temperature = {temperature_init};
         const S density = seed(num_temp, state(cell, 0));
         const S pressure = 1.0e5;
         typename mech_t::SpeciesT mass_fractions;
-        for (int i = 0; i < mech_t::num_species; ++i)
-            mass_fractions[i] = state(cell, 1 + num_temp + i);
+        for (int i = 0; i < num_species; ++i)
+            mass_fractions[i] = seed(num_temp + 1 + i,
+                                     state(cell, 1 + num_temp + i));
         int k = 0;
 {calls}
     }}
@@ -227,7 +247,8 @@ def mappable_functions(gas):
     return functions
 
 
-def build_driver(tmp_path, header, struct_name, functions, sizes, num_temp):
+def driver_source(header_name, struct_name, functions, num_values,
+                  num_temp, num_species):
     calls = "\n".join(
         f"        store(out, cell, k, mech_t::{name}("
         + ", ".join(kernel_arguments[p] for p in parameters) + "));"
@@ -236,11 +257,15 @@ def build_driver(tmp_path, header, struct_name, functions, sizes, num_temp):
         "temperatures[0]" if num_temp == 1
         else "{" + ", ".join(f"temperatures[{t}]" for t in range(num_temp))
         + "}")
+    return driver_tpl.format(
+        header_name=header_name, struct_name=struct_name,
+        num_seeds=num_temp + 1 + num_species, num_values=num_values,
+        temperature_init=temperature_init, calls=calls)
+
+
+def build_driver(tmp_path, header, struct_name, source):
     (tmp_path / f"{struct_name}.hpp").write_text(header)
-    (tmp_path / "driver.cpp").write_text(driver_tpl.format(
-        header_name=f"{struct_name}.hpp", struct_name=struct_name,
-        num_seeds=num_temp + 1, num_values=sum(sizes.values()),
-        temperature_init=temperature_init, calls=calls))
+    (tmp_path / "driver.cpp").write_text(source)
     (tmp_path / "CMakeLists.txt").write_text(f"""
 cmake_minimum_required(VERSION 3.18)
 project(pyro_sacado_driver CXX)
@@ -264,22 +289,32 @@ target_link_libraries(driver Kokkos::kokkos)
     return tmp_path / "build" / "driver"
 
 
-# (density, Th, Tv): away from the NASA interval breaks, the fit bounds
-# and the rate floor, where one-sided slopes would spoil differences.
+# (density, Th, Tv, Te), truncated to the temperatures a mechanism has:
+# away from the NASA interval breaks, the fit bounds and the rate floor,
+# where one-sided slopes would spoil differences.
 sacado_states = [
-    (5e-2, 2500.0, 1800.0),
-    (1e-2, 9000.0, 3000.0),
-    (2e-2, 4000.0, 7500.0),
+    (5e-2, 2500.0, 1800.0, 2200.0),
+    (1e-2, 9000.0, 3000.0, 7000.0),
+    (2e-2, 4000.0, 7500.0, 5500.0),
 ]
 
 
 def state_rows(mech):
+    """:returns: One row per state: density, temperatures, mass fractions.
+    Electrons, when present, balance the ions' charge."""
     rng = np.random.default_rng(11)
+    names = list(mech.species_names)
+    weights = np.asarray(mech.molecular_weights)
+    electrons = [k for k, name in enumerate(names) if name in ("e-", "em")]
+    ions = [k for k, name in enumerate(names)
+            if name.endswith("+") or (name.endswith("p") and name != "em")]
     rows = []
-    for density, heavy, vibrational in sacado_states:
-        temperature = [heavy, vibrational][:mech.num_temp]
+    for density, *temperatures in sacado_states:
         mass_fractions = rng.uniform(0.05, 1.0, mech.num_species)
-        rows.append([density, *temperature,
+        if electrons:
+            mass_fractions[electrons[0]] = weights[electrons[0]] * sum(
+                mass_fractions[k] / weights[k] for k in ions)
+        rows.append([density, *temperatures[:mech.num_temp],
                      *(mass_fractions / mass_fractions.sum())])
     return np.array(rows)
 
@@ -302,12 +337,18 @@ def python_values(gas, functions, row, num_temp):
     }
 
 
-def central_differences(gas, functions, row, num_temp):
+def seed_columns(num_temp, num_species):
+    """:returns: The state column of each seed: the temperatures, the
+    density, then every mass fraction (the kernel's order)."""
+    return [*range(1, 1 + num_temp), 0,
+            *range(1 + num_temp, 1 + num_temp + num_species)]
+
+
+def central_differences(gas, functions, row, num_temp, num_species):
     """:returns: ``{name: (num_entries, num_seeds)}`` of central
-    differences in the temperatures, then the density."""
-    columns = []
-    for seed in range(num_temp + 1):
-        index = 1 + seed if seed < num_temp else 0
+    differences, and the step of each seed."""
+    columns, steps = [], []
+    for index in seed_columns(num_temp, num_species):
         step = 1e-6 * row[index]
         plus, minus = row.copy(), row.copy()
         plus[index] += step
@@ -316,8 +357,51 @@ def central_differences(gas, functions, row, num_temp):
         down = python_values(gas, functions, minus, num_temp)
         columns.append({name: (up[name] - down[name]) / (2 * step)
                         for name in functions})
-    return {name: np.stack([column[name] for column in columns], axis=-1)
-            for name in functions}
+        steps.append(row[index])
+    return ({name: np.stack([column[name] for column in columns], axis=-1)
+             for name in functions}, np.array(steps))
+
+
+# The NASA vibrational split subtracts the translational-rotational
+# energy from the full NASA energy. For the electron both are about
+# 1e11 J/kg and the remainder about 0, so its round-off scales with the
+# terms, not with the result (as in test_cpp_bandit).
+cancelling_energy_splits = {
+    "get_nasa_polynomial_vibrational_energy": 1.0,
+    "get_nasa_polynomial_vibrational_specific_heat": 0.0,
+}
+
+
+def term_magnitudes(gas, name, row, num_temp, value):
+    """:returns: Per entry, the size of the terms whose round-off the
+    entry carries: the entry itself, or for a cancelling energy split the
+    translational-rotational energy it subtracts (divided by the heavy
+    temperature for a heat capacity)."""
+    if name not in cancelling_energy_splits:
+        return np.abs(value)
+    temperature = row[1:1 + num_temp] if num_temp > 1 else row[1]
+    energy = np.abs(np.asarray(
+        gas.get_translational_rotational_energy(temperature)))
+    if cancelling_energy_splits[name] == 0.0:
+        energy = energy / row[1]
+    return np.maximum(np.abs(value), energy)
+
+
+def assert_derivatives_close(fad, slope, terms, seed_values, label):
+    """Each derivative entry against its own central difference. The
+    difference carries round-off of about 1e-16 |terms| / step with a
+    relative step of 1e-6, so each entry is allowed
+    1e-5 |slope| + 1e-7 |terms_i| / |x_s|, plus 1e-12 of the function's
+    largest |terms| / |x_s| for entries that vanish."""
+    scale = np.abs(terms).max()
+    tolerance = (
+        1e-5 * np.abs(slope)
+        + (1e-7 * np.abs(terms)[:, None] + 1e-12 * scale)
+        / np.abs(seed_values)[None, :])
+    bad = np.abs(fad - slope) > tolerance
+    assert not bad.any(), (
+        f"{label}: {bad.sum()} derivatives differ, worst entry "
+        f"{np.unravel_index(np.argmax(np.abs(fad - slope) - tolerance), bad.shape)}")
 
 
 @pytest.mark.skipif(
@@ -327,14 +411,15 @@ def test_sacado_kernel_matches_double_and_differences(mech, tmp_path):
     gas = make_python_gas(mech)
     functions = mappable_functions(gas)
     assert "get_net_production_rates" in functions
-    num_temp = mech.num_temp
+    num_temp, num_species = mech.num_temp, mech.num_species
     rows = state_rows(mech)
     reference = [python_values(gas, functions, row, num_temp) for row in rows]
     sizes = {name: reference[0][name].size for name in functions}
 
     header = CppBanditCodeGenerator.generate("sacado_mech", mech)
-    driver = build_driver(
-        tmp_path, header, "sacado_mech", functions, sizes, num_temp)
+    source = driver_source("sacado_mech.hpp", "sacado_mech", functions,
+                           sum(sizes.values()), num_temp, num_species)
+    driver = build_driver(tmp_path, header, "sacado_mech", source)
     inputs = tmp_path / "inputs.txt"
     with open(inputs, "w") as f:
         f.write(f"{rows.shape[0]} {rows.shape[1]}\n")
@@ -345,12 +430,13 @@ def test_sacado_kernel_matches_double_and_differences(mech, tmp_path):
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
 
-    num_seeds = num_temp + 1
+    num_seeds = num_temp + 1 + num_species
     for cell, row in enumerate(rows):
         doubles = np.array(lines[2 * cell].split(), dtype=float)
         fads = np.array(lines[2 * cell + 1].split(), dtype=float).reshape(
             -1, 1 + num_seeds)
-        differences = central_differences(gas, functions, row, num_temp)
+        slopes, seed_values = central_differences(
+            gas, functions, row, num_temp, num_species)
         offset = 0
         for name in functions:
             size = sizes[name]
@@ -358,19 +444,21 @@ def test_sacado_kernel_matches_double_and_differences(mech, tmp_path):
             fad = fads[offset:offset + size]
             offset += size
             expected = reference[cell][name]
-            scale = np.abs(expected).max()
+            terms = term_magnitudes(gas, name, row, num_temp, expected)
+            scale = np.abs(terms).max()
             # The double instantiation is the one the parity suites check.
             np.testing.assert_allclose(
                 value, expected, rtol=1e-10, atol=1e-10 * scale,
                 err_msg=f"{name}, cell {cell}, double")
+            # Sacado's expression templates order some operations
+            # differently from double: up to 2.5e-12 of the largest term
+            # was seen for air11.
             np.testing.assert_allclose(
-                fad[:, 0], value, rtol=1e-12, atol=1e-12 * scale,
+                fad[:, 0], value, rtol=1e-11, atol=1e-11 * scale,
                 err_msg=f"{name}, cell {cell}, Fad value")
-            slope = differences[name]
-            np.testing.assert_allclose(
-                fad[:, 1:], slope, rtol=1e-5,
-                atol=1e-5 * max(np.abs(slope).max(), 1e-300),
-                err_msg=f"{name}, cell {cell}, derivatives")
+            assert_derivatives_close(
+                fad[:, 1:], slopes[name], terms, seed_values,
+                f"{name}, cell {cell}")
 
 # }}}
 
