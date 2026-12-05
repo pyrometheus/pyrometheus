@@ -124,9 +124,11 @@ run with Sacado on the GPU for air5 only.
 For ``double`` these changes give bitwise the same results on a host
 compiler that does not fuse multiply-adds across statements. Compilers
 that do (``-ffp-contract=fast``, nvcc's default ``--fmad=true``) may give
-round-off differences: about 1% of the transport entries differ by about
-1 ulp at ``-ffp-contract=fast``. For ``ScalarT = float``, converting both
-branches of a conditional to ``ScalarT`` rounds a ``double`` constant
+round-off differences. One measurement with Apple Clang at ``-O3
+-ffp-contract=fast`` on 20000 random air5 states found about 1% of the
+transport entries differing by about 1 ulp, while a run at ``-O1`` with
+the same flag found none. nvcc was not compared bitwise. For
+``ScalarT = float``, converting both branches of a conditional to ``ScalarT`` rounds a ``double`` constant
 branch to ``float``, and the reduced collision integrals are now held in
 ``float``, where both were previously evaluated in ``double``.
 
