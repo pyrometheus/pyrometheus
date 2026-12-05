@@ -479,8 +479,11 @@ class Thermochemistry:
         # is this function with: the pressure p_f, the temperatures and the mole
         # fractions averaged over the face stencil (the wall state on a
         # gas-surface-interaction wall face), the mole fractions then shifted by
-        # 1e-15 and renormalized, and, from the two neighbour cells L and R only,
-        # B_face = p_f * 0.5 * (B_L / p_L + B_R / p_R), as HEGEL averages the
+        # 1e-15 and renormalized, the face gradient of each mole fraction times
+        # p_f / (n k T_h), which is 1 for a neutral gas, as gradient (on an
+        # anchored gas-surface-interaction wall face, (X_w - X_L) / d_wall), and
+        # B_face = p_f * 0.5 * (B_L / p_L + B_R / p_R) from the two face states L
+        # and R only (the ghost state on a boundary face), as HEGEL averages the
         # cell D_ij in m^2/s.
         mass_fractions = self._pyro_make_array([
             %for expr in stefan_maxwell.mass_fractions:

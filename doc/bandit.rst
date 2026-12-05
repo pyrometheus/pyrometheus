@@ -75,8 +75,14 @@ NS_NLTE_diff_flux.F90) is this function with:
   gas-surface-interaction wall face.
 - those mole fractions shifted by 1e-15 and renormalized (``comp_tol``,
   fluid_model_nlte_utils.F90).
-- B_face = p_f 0.5 (B_L / p_L + B_R / p_R) from the two neighbour cells L
-  and R only, as HEGEL averages the cell D_ij in m^2/s.
+- as mole-fraction gradients, the face gradient of each mole fraction
+  (``side%norm_gradient``) times p_f / (n k T_h), which is 1 for a
+  neutral gas, or on an anchored gas-surface-interaction wall face the
+  one-sided difference (X_w - X_L) / d_wall.
+- B_face = p_f 0.5 (B_L / p_L + B_R / p_R) from the two face states L and
+  R only, as HEGEL averages the cell D_ij in m^2/s. On a boundary face R
+  is the ghost state, whose D_ij the wall boundary routines fill from the
+  ghost state (for example NS_NLTE_bc_face_wall_iso_gsi.F90).
 
 With the same inputs, the fluxes agree with Plato's solver to 1e-16 to
 5e-16 of the largest flux. ``get_species_diffusion_fluxes`` differs from
@@ -87,6 +93,14 @@ collision-integral tables linearly in temperature
 (transport_coll_int_neut.F90, ``coll_int``), while bandit evaluates the
 fits, and the two D_ij differ by 7.8e-5 at 1025 K and 1.8e-6 at 7525 K
 but by 4e-16 or less on the nodes. The parity tests use table nodes only.
+
+Plato's tables cover 200 K to 100200 K in steps of 50 K, and ``coll_int``
+clamps the heavy temperature to that range before it interpolates
+(``apply_bound``), while bandit evaluates its fits at the actual
+temperature. Below 200 K the two therefore differ. For air (N2 and O2)
+the binary diffusivities, and so the diffusion fluxes, differ by 0.22% at
+199 K, 12% at 150 K and 28% at 100 K. The same holds for the viscosity
+and the thermal conductivities of all bandit transport functions.
 
 Building a mechanism
 --------------------
