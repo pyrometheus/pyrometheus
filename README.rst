@@ -97,6 +97,9 @@ functions::
     #define PYRO_ARRAY Kokkos::Array
     #include "air5_plato.hpp"
 
+``PYRO_ARRAY`` must be the same in every translation unit of a program,
+as the generated types differ otherwise.
+
 With ``std::array`` under nvcc, build with ``--expt-relaxed-constexpr``:
 its members are ``constexpr`` host functions, and without the flag nvcc
 only warns (``#20013-D``) while, on an H100 (CUDA 12.6, Kokkos 5.2.1), a
@@ -114,11 +117,18 @@ values against ``double`` and derivatives against central differences
 in a Kokkos kernel when ``$PYRO_KOKKOS_ROOT`` and ``$PYRO_SACADO_ROOT``
 are set. It was also run by hand on an H100 (CUDA 12.6, nvcc, sm_90,
 Kokkos 5.2.1, Trilinos 17.2.1 Sacado) with ``PYRO_ARRAY = Kokkos::Array``
-and no relaxed-constexpr flag, for air5 TTv and air11 TTvTe.
+and no relaxed-constexpr flag, for air5 TTv and air11 TTvTe. The air11
+mixtures have no generated transport, so the transport functions were
+run with Sacado on the GPU for air5 only.
 
-Converting both branches of a conditional to ``ScalarT`` also rounds a
-``double`` constant branch to ``float`` when ``ScalarT`` is ``float``,
-where it was previously evaluated in ``double``.
+For ``double`` these changes give bitwise the same results on a host
+compiler that does not fuse multiply-adds across statements. Compilers
+that do (``-ffp-contract=fast``, nvcc's default ``--fmad=true``) may give
+round-off differences: about 1% of the transport entries differ by about
+1 ulp at ``-ffp-contract=fast``. For ``ScalarT = float``, converting both
+branches of a conditional to ``ScalarT`` rounds a ``double`` constant
+branch to ``float``, and the reduced collision integrals are now held in
+``float``, where both were previously evaluated in ``double``.
 
 Cite me:
 

@@ -365,7 +365,7 @@ def seed_columns(num_temp, num_species):
 def central_differences(gas, functions, row, num_temp, num_species):
     """:returns: ``{name: (num_entries, num_seeds)}`` of central
     differences, and the step of each seed."""
-    columns, steps = [], []
+    columns, seed_values = [], []
     for index in seed_columns(num_temp, num_species):
         step = 1e-6 * row[index]
         plus, minus = row.copy(), row.copy()
@@ -375,9 +375,9 @@ def central_differences(gas, functions, row, num_temp, num_species):
         down = python_values(gas, functions, minus, num_temp)
         columns.append({name: (up[name] - down[name]) / (2 * step)
                         for name in functions})
-        steps.append(row[index])
+        seed_values.append(row[index])
     return ({name: np.stack([column[name] for column in columns], axis=-1)
-             for name in functions}, np.array(steps))
+             for name in functions}, np.array(seed_values))
 
 
 # The NASA vibrational split subtracts the translational-rotational
@@ -406,15 +406,16 @@ def term_magnitudes(gas, name, row, num_temp, value):
 
 
 def assert_derivatives_close(fad, slope, terms, seed_values, label):
-    """Each derivative entry against its own central difference. The
-    difference carries round-off of about 1e-16 |terms| / step with a
-    relative step of 1e-6, so each entry is allowed
-    1e-5 |slope| + 1e-7 |terms_i| / |x_s|, plus 1e-12 of the function's
-    largest |terms| / |x_s| for entries that vanish."""
+    """Each derivative entry against its own central difference. With a
+    relative step of 1e-6 the difference carries round-off of about
+    1e-16 |terms_i| / (1e-6 |x_s|) = 1e-10 |terms_i| / |x_s|, so each entry
+    is allowed 1e-5 |slope| (truncation and Sacado) plus 1e-9
+    |terms_i| / |x_s| (ten times that round-off), plus 1e-12 of the
+    function's largest |terms| / |x_s| for entries that vanish."""
     scale = np.abs(terms).max()
     tolerance = (
         1e-5 * np.abs(slope)
-        + (1e-7 * np.abs(terms)[:, None] + 1e-12 * scale)
+        + (1e-9 * np.abs(terms)[:, None] + 1e-12 * scale)
         / np.abs(seed_values)[None, :])
     bad = np.abs(fad - slope) > tolerance
     assert not bad.any(), (
@@ -468,11 +469,12 @@ def test_sacado_kernel_matches_double_and_differences(mech, tmp_path):
             np.testing.assert_allclose(
                 value, expected, rtol=1e-10, atol=1e-10 * scale,
                 err_msg=f"{name}, cell {cell}, double")
-            # Sacado's expression templates order some operations
-            # differently from double: up to 2.5e-12 of the largest term
-            # was seen for air11.
+            # Sacado's expression templates may order some operations
+            # differently from double. Relative to the largest term (for
+            # the energy split, the subtracted translational-rotational
+            # energy) every case agrees to 1e-12.
             np.testing.assert_allclose(
-                fad[:, 0], value, rtol=1e-11, atol=1e-11 * scale,
+                fad[:, 0], value, rtol=1e-12, atol=1e-12 * scale,
                 err_msg=f"{name}, cell {cell}, Fad value")
             assert_derivatives_close(
                 fad[:, 1:], slopes[name], terms, seed_values,
