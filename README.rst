@@ -87,19 +87,38 @@ to the include path of a program built against Kokkos (C++20 with Kokkos 5)::
 Arguments are views, with the cell index first (an array parameter reads
 a view of one more rank), or plain scalars shared by every cell.
 
+The per-cell arrays are ``PYRO_ARRAY<T, N>``, ``std::array`` unless
+``PYRO_ARRAY`` is defined before the generated header is included. For
+device code define it as ``Kokkos::Array``, whose members are device
+functions::
+
+    #include <Kokkos_Core.hpp>
+    #define PYRO_HOST_DEVICE KOKKOS_INLINE_FUNCTION
+    #define PYRO_ARRAY Kokkos::Array
+    #include "air5_plato.hpp"
+
+With ``std::array`` under nvcc, build with ``--expt-relaxed-constexpr``:
+its members are ``constexpr`` host functions, and without the flag nvcc
+only warns (``#20013-D``) while, on an H100 (CUDA 12.6, Kokkos 5.2.1), a
+kernel that calls a generated function does not run, with no error from
+``cudaDeviceSynchronize`` or ``cudaGetLastError``.
+
 The scalar type is a template parameter, so the same functions run with a
 forward automatic-differentiation type, such as
-``pyro::air5_plato<Sacado::Fad::SFad<double, 3>>``, also inside kernels:
-conditional expressions convert both branches to the scalar type, and
-function bodies spell the mechanism constants as literals instead of
-reading the host ``static constexpr`` members. ``test_cpp_kokkos_sacado``
-checks this when ``$PYRO_KOKKOS_ROOT`` and ``$PYRO_SACADO_ROOT`` are set.
+``pyro::air5_plato<Sacado::Fad::SFad<double, 8>>``: conditional
+expressions convert both branches to the scalar type, function bodies
+spell the mechanism constants as literals instead of reading the host
+``static constexpr`` members, and the transport functions evaluate the
+collision-integral fits once per call. ``test_cpp_kokkos_sacado`` checks
+values against ``double`` and derivatives against central differences
+in a Kokkos kernel when ``$PYRO_KOKKOS_ROOT`` and ``$PYRO_SACADO_ROOT``
+are set. It was also run by hand on an H100 (CUDA 12.6, nvcc, sm_90,
+Kokkos 5.2.1, Trilinos 17.2.1 Sacado) with ``PYRO_ARRAY = Kokkos::Array``
+and no relaxed-constexpr flag, for air5 TTv and air11 TTvTe.
 
-Under nvcc, build with ``--expt-relaxed-constexpr``: the generated code
-indexes ``std::array``, whose members are ``constexpr`` host functions.
-Without the flag nvcc only warns (``#20013-D``), and on an H100 (CUDA
-12.6, Kokkos 5.2.1) a kernel that calls a generated function then does
-not run, with no error reported.
+Converting both branches of a conditional to ``ScalarT`` also rounds a
+``double`` constant branch to ``float`` when ``ScalarT`` is ``float``,
+where it was previously evaluated in ``double``.
 
 Cite me:
 
