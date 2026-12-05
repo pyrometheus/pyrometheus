@@ -1443,6 +1443,52 @@ def test_mixture_thermal_conductivities_match_plato(case, state, composition):
     np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=0)
 
 
+def outside_table_states(case):
+    """:returns: (Th, Tv, Te) states with Th below and above the range of
+    Plato's collision-integral tables, which ``coll_int`` clamps to
+    (transport_coll_int_neut.F90, ``apply_bound``)."""
+    low, high, _ = case.oracle.collision_integral_table_range()
+    return [(0.5 * low, 0.5 * low, 0.5 * low),
+            (0.75 * low, 0.75 * low, 0.75 * low),
+            (low - 1.0, low - 1.0, low - 1.0),
+            (1.2 * high, 0.1 * high, 0.1 * high)]
+
+
+@block("transport")
+@pytest.mark.parametrize("position", range(4))
+def test_transport_outside_the_tables_matches_plato(case, position):
+    require(case, plato_thermo=True)
+    temperature = case.temperature(outside_table_states(case)[position])
+    plato_temperature = np.atleast_1d(temperature)
+    mass_fractions = mass_fractions_for(case, "dissociated")
+    mole_fractions = mole_fractions_of(case, mass_fractions)
+    pressure = 1e5
+    number_density = plato_number_density(
+        case, temperature, mole_fractions, pressure)
+    np.testing.assert_allclose(
+        np.array(case.gas.get_species_binary_mass_diffusivities(temperature))
+        / pressure,
+        case.oracle.binary_diffusion_coefficients(
+            number_density, plato_temperature, mole_fractions),
+        rtol=1e-12, atol=0)
+    assert case.gas.get_mixture_viscosity(
+        temperature, mass_fractions
+    ) == pytest.approx(case.oracle.viscosity(
+        number_density, plato_temperature, mole_fractions), rel=1e-11, abs=0)
+    np.testing.assert_allclose(
+        np.atleast_1d(case.gas.get_mixture_thermal_conductivities(
+            temperature, mass_fractions)),
+        case.oracle.thermal_conductivities(
+            number_density, plato_temperature, mole_fractions),
+        rtol=1e-11, atol=0)
+    np.testing.assert_allclose(
+        case.gas.get_species_effective_diffusivities(
+            pressure, temperature, mass_fractions),
+        case.oracle.effective_diffusion_coefficients(
+            number_density, plato_temperature, mole_fractions),
+        rtol=1e-11, atol=0)
+
+
 @block("transport")
 @pytest.mark.parametrize("heavy", off_node_heavy_temperatures)
 def test_mixture_transport_between_table_nodes(case, heavy):
