@@ -1117,9 +1117,13 @@ contains
     end subroutine get_species_effective_diffusivities
 
 <% stefan_maxwell = transport.stefan_maxwell %>
-    ! Regularized Stefan-Maxwell equations, as Plato solves them. The
-    ! mole fractions are taken as given (no floor), and the binary
-    ! diffusivities are D_ij times pressure.
+    ! Regularized Stefan-Maxwell equations, as Plato solves them for a
+    ! neutral mixture whose chemical components are its species (grouped or
+    ! state-to-state levels are not supported). The mole fractions are taken
+    ! as given (no floor), and the binary diffusivities are D_ij times
+    ! pressure. HEGEL's face flux is this function with the face mole
+    ! fractions floored at 1e-15 and, since HEGEL averages the cell D_ij in
+    ! m^2/s, B_face = p_f * 0.5 * (B_L / p_L + B_R / p_R).
     subroutine get_species_diffusion_fluxes_from_binary_diffusivities( &
         & temperature, mole_fractions, binary_diffusivities, &
         & mole_fraction_gradients, fluxes)
@@ -1140,6 +1144,7 @@ contains
         ${real_type}, dimension(${bandit_mech.num_species}) :: solution
         ${real_type}, dimension(${bandit_mech.num_species}, &
             ${bandit_mech.num_species}) :: matrix
+        ${real_type}, dimension(${bandit_mech.num_species}) :: driving_forces
         ${real_type} :: inverse_average_diffusivity
 
         %for i, expr in enumerate(stefan_maxwell.mass_fractions):
@@ -1152,7 +1157,8 @@ contains
         matrix(${i+1}, ${j+1}) = ${cgm(expr)}
         %endfor
         %endfor
-        call solve_transport_system(matrix, -mole_fraction_gradients, solution)
+        driving_forces = -mole_fraction_gradients
+        call solve_transport_system(matrix, driving_forces, solution)
         %for i, expr in enumerate(stefan_maxwell.flux_factors):
         fluxes(${i+1}) = (${cgm(expr)}) * solution(${i+1})
         %endfor
