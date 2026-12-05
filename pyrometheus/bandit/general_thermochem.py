@@ -73,6 +73,7 @@ class BaseMechanism:
     #: The temperature the collision integrals are evaluated at, which
     #: generated transport functions compute once and hold in
     #: ``collision_temperature``. Set by :meth:`BaseMechanism.make_transport`.
+    #: Symbolic derivatives in temperature must substitute it first.
     collision_temperature_expr: p.ExpressionNode = None
     mole_fraction_tolerance: float = 0.0
     # Lowest temperature [K] at which rates, equilibrium constants and

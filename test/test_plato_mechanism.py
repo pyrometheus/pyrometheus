@@ -244,7 +244,9 @@ class _TableRange:
     def __getattr__(self, name, *args):
         if name == "collision_integral_table_range":
             return lambda: self.range
-        return self.namespace.__getattr__(name, *args)
+        if args:
+            return self.namespace.__getattr__(name, *args)
+        return getattr(self.namespace, name)
 
 
 @pytest.mark.parametrize("low, high", [(200.0, 100200.0), (300.0, 40000.0)])
@@ -253,7 +255,13 @@ def test_collision_temperature_follows_the_mixture_table_range(
     from pymbolic import evaluate
     monkeypatch.setattr(mech, "namespace",
                         _TableRange(mech.namespace, low, high))
-    expr = mech.collision_integral_temperature()
+    # Build the transport again, as the constructor does, so that the
+    # range reaches the expression the generators read.
+    monkeypatch.setattr(mech, "mixture_transport", None)
+    monkeypatch.setattr(mech, "collision_temperature_expr", None)
+    monkeypatch.setattr(mech, "pair_collision_integrals", None)
+    mech.make_transport()
+    expr = mech.collision_temperature_expr
     for temperature, expected in [(0.5 * low, low), (low - 1.0, low),
                                   (low, low), (0.5 * (low + high),
                                                0.5 * (low + high)),
