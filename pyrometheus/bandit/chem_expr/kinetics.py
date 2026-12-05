@@ -518,9 +518,27 @@ def species_production_rate_expr(sp_index: int,
         # Leaves r_net unread, which a mechanism without reactions lacks.
         return 0
     ones = _ones_like(r_net[0])
-    sum_fwd = sum(nu * r_net[i] for nu, i in zip(stoich_fwd, fwd_part_set))
-    sum_rev = sum(nu * r_net[i] for nu, i in zip(stoich_rev, rev_part_set))
+    sum_fwd = _flat_sum(
+        nu * r_net[i] for nu, i in zip(stoich_fwd, fwd_part_set))
+    sum_rev = _flat_sum(
+        nu * r_net[i] for nu, i in zip(stoich_rev, rev_part_set))
     return (sum_rev - sum_fwd) * ones
+
+
+def _flat_sum(terms):
+    """:returns: The sum of *terms* in their order, as one
+    :class:`pymbolic.primitives.Sum`. Python's :func:`sum` nests one
+    binary sum per term, about as deep as the longer of a species'
+    forward and reverse term lists (203 levels measured for the hydrogen
+    atom of FFCM-2), which exceeds the recursion limit of
+    pymbolic's mappers on Python 3.10. The flat sum adds the same terms
+    in the same order, starting from 0 as :func:`sum` does, so generated
+    code and values do not change.
+    """
+    terms = tuple(terms)
+    if not terms:
+        return 0
+    return p.Sum((0, *terms))
 
 # }}}
 

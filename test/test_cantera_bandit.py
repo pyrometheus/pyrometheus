@@ -397,6 +397,29 @@ def test_composed_production_rates_match_cantera(mechname, pressure_atm):
     )
 
 
+def sum_nesting_depth(expr):
+    """:returns: The longest chain of sums nested directly in sums."""
+    if not isinstance(expr, p.ExpressionNode):
+        return 0
+    deepest = 0
+    for child in getattr(expr, "children", ()) or ():
+        depth = sum_nesting_depth(child)
+        if isinstance(expr, p.Sum) and isinstance(child, p.Sum):
+            depth += 1
+        deepest = max(deepest, depth)
+    return deepest
+
+
+def test_species_production_rates_are_flat_sums():
+    """A species of FFCM-2 takes part in several hundred reactions. Summed
+    as nested binary sums its production rate (203 levels for the hydrogen
+    atom) is too deep for pymbolic's
+    recursive mappers on Python 3.10 (RecursionError)."""
+    _, mech = make_mechanism("ffcm_two")
+    for expr in mech.species_prod_rates:
+        assert sum_nesting_depth(expr) <= 1
+
+
 @pytest.mark.parametrize("mechname", ["sandiego", "uconn32"])
 def test_composed_graph_resolves_every_staged_placeholder(mechname):
     _, mech = make_mechanism(mechname)
