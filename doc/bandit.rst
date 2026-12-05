@@ -81,8 +81,9 @@ NS_NLTE_diff_flux.F90) is this function with:
   one-sided difference (X_w - X_L) / d_wall.
 - B_face = p_f 0.5 (B_L / p_L + B_R / p_R) from the two face states L and
   R only, as HEGEL averages the cell D_ij in m^2/s. On a boundary face R
-  is the ghost state, whose D_ij the wall boundary routines fill from the
-  ghost state (for example NS_NLTE_bc_face_wall_iso_gsi.F90).
+  is the ghost state, whose D_ij HEGEL computes from the ghost state
+  (``map_phys_from_prim`` in NS_NLTE_var.F90, through
+  ``nlte_library_get_transp_coeff``).
 
 With the same inputs, the fluxes agree with Plato's solver to 1e-16 to
 5e-16 of the largest flux. ``get_species_diffusion_fluxes`` differs from
@@ -94,13 +95,19 @@ collision-integral tables linearly in temperature
 fits, and the two D_ij differ by 7.8e-5 at 1025 K and 1.8e-6 at 7525 K
 but by 4e-16 or less on the nodes. The parity tests use table nodes only.
 
-Plato's tables cover 200 K to 100200 K in steps of 50 K, and ``coll_int``
-clamps the heavy temperature to that range before it interpolates
-(``apply_bound``), while bandit evaluates its fits at the actual
-temperature. Below 200 K the two therefore differ. For air (N2 and O2)
-the binary diffusivities, and so the diffusion fluxes, differ by 0.22% at
-199 K, 12% at 150 K and 28% at 100 K. The same holds for the viscosity
-and the thermal conductivities of all bandit transport functions.
+Plato reads the range and step of its collision-integral tables from
+the mixture file (TMIN_COLL_INT, TMAX_COLL_INT, DT_COLL_INT, by default
+200 K, 100200 K and 50 K, transport_data.F90, reported by
+``collision_integral_table_range``), and ``coll_int`` clamps the heavy
+temperature to that range before it interpolates (``apply_bound``),
+below the lowest and above the highest table temperature. bandit
+evaluates its fits at the actual temperature, so the two differ outside
+the range. For air5 with the default range and N2-O2 air, the binary
+diffusivities, and so the diffusion fluxes, differ by 0.22% at 199 K,
+12% at 150 K and 28% at 100 K. The viscosity and the thermal
+conductivities of all bandit transport functions differ by the same
+amounts. Mixtures with a lower TMAX_COLL_INT (for example 40000 K) also
+differ above it.
 
 Building a mechanism
 --------------------
