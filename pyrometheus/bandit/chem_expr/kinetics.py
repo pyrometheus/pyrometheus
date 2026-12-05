@@ -528,8 +528,9 @@ def species_production_rate_expr(sp_index: int,
 def _flat_sum(terms):
     """:returns: The sum of *terms* in their order, as one
     :class:`pymbolic.primitives.Sum`. Python's :func:`sum` nests one
-    binary sum per term, as deep as the number of reactions a species
-    takes part in (286 for FFCM-2), which exceeds the recursion limit of
+    binary sum per term, about as deep as the longer of a species'
+    forward and reverse term lists (203 levels measured for the hydrogen
+    atom of FFCM-2), which exceeds the recursion limit of
     pymbolic's mappers on Python 3.10. The flat sum adds the same terms
     in the same order, starting from 0 as :func:`sum` does, so generated
     code and values do not change.

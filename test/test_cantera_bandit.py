@@ -411,8 +411,9 @@ def sum_nesting_depth(expr):
 
 
 def test_species_production_rates_are_flat_sums():
-    """A species of FFCM-2 takes part in about 280 reactions. Summed as
-    nested binary sums its production rate is too deep for pymbolic's
+    """A species of FFCM-2 takes part in several hundred reactions. Summed
+    as nested binary sums its production rate (203 levels for the hydrogen
+    atom) is too deep for pymbolic's
     recursive mappers on Python 3.10 (RecursionError)."""
     _, mech = make_mechanism("ffcm_two")
     for expr in mech.species_prod_rates:
