@@ -743,6 +743,61 @@ struct ${name}
         return diffusivities;
     }
 
+<% stefan_maxwell = transport.stefan_maxwell %>
+    // Regularized Stefan-Maxwell equations, as Plato solves them for a
+    // neutral mixture whose chemical components are its species (grouped or
+    // state-to-state levels are not supported). The mole fractions are used
+    // as given (no shift), and the binary diffusivities are D_ij times
+    // pressure. HEGEL's face flux (NS_NLTE_diff_flux.F90, mass_diff_flux_SM)
+    // is this function with: the pressure p_f, the temperatures and the mole
+    // fractions averaged over the face stencil (the wall state on a
+    // gas-surface-interaction wall face), the mole fractions then shifted by
+    // 1e-15 and renormalized, the face gradient of each mole fraction times
+    // p_f / (n k T_h), which is 1 for a neutral gas, as gradient (on an
+    // anchored gas-surface-interaction wall face, (X_w - X_L) / d_wall), and
+    // B_face = p_f * 0.5 * (B_L / p_L + B_R / p_R) from the two face states L
+    // and R only (the ghost state on a boundary face), as HEGEL averages the
+    // cell D_ij in m^2/s.
+    PYRO_HOST_DEVICE
+    static SpeciesT get_species_diffusion_fluxes_from_binary_diffusivities(
+        TemperatureT const &temperature, SpeciesT const &mole_fractions,
+        Species2T const &binary_diffusivities,
+        SpeciesT const &mole_fraction_gradients)
+    {
+        SpeciesT mass_fractions;
+        %for i, expr in enumerate(stefan_maxwell.mass_fractions):
+        mass_fractions[${i}] = ${cgm(expr)};
+        %endfor
+        const ScalarT inverse_average_diffusivity =
+            ${cgm(stefan_maxwell.inverse_average_diffusivity)};
+        Species2T matrix;
+        %for i, row in enumerate(stefan_maxwell.matrix):
+        %for j, expr in enumerate(row):
+        matrix[${i}][${j}] = ${cgm(expr)};
+        %endfor
+        %endfor
+        SpeciesT driving_forces;
+        for (int i = 0; i < num_species; ++i)
+            driving_forces[i] = -mole_fraction_gradients[i];
+        const SpeciesT solution = solve_transport_system(matrix, driving_forces);
+        SpeciesT fluxes;
+        %for i, expr in enumerate(stefan_maxwell.flux_factors):
+        fluxes[${i}] = (${cgm(expr)}) * solution[${i}];
+        %endfor
+        return fluxes;
+    }
+
+    PYRO_HOST_DEVICE
+    static SpeciesT get_species_diffusion_fluxes(
+        TemperatureT const &temperature, SpeciesT const &mass_fractions,
+        SpeciesT const &mole_fraction_gradients)
+    {
+        return get_species_diffusion_fluxes_from_binary_diffusivities(
+            temperature, get_transport_mole_fractions(mass_fractions),
+            get_species_binary_mass_diffusivities(temperature),
+            mole_fraction_gradients);
+    }
+
     PYRO_HOST_DEVICE
     static SpeciesT get_species_viscosities(TemperatureT const &temperature)
     {

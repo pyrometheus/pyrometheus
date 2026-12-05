@@ -25,7 +25,10 @@ from bandit_parity import (
     make_generated_gas, mechanism_expressions, temperature_subscripts,
 )
 
-from plato_cassette import plato_available, plato_db_path, plato_source_terms
+from plato_cassette import (
+    plato_available, plato_db_path, plato_source_terms,
+    plato_species_diffusion_fluxes,
+)
 
 if plato_available():
     from pyrometheus.bandit.impl.plato import PlatoMechanism
@@ -1538,5 +1541,136 @@ def test_jax_transport_matches_plato(case):
     actual = jax.jit(gas.get_mixture_viscosity)(
         jnp.asarray(temperature), jnp.asarray(mass_fractions))
     np.testing.assert_allclose(np.asarray(actual), viscosity, rtol=1e-11, atol=0)
+
+# }}}
+
+
+# {{{ Stefan-Maxwell diffusion
+
+# "trace" holds the atoms at exactly zero, so the mole-fraction shift
+# alone keeps them in the Stefan-Maxwell system.
+diffusion_compositions = transport_compositions + ["trace"]
+# HEGEL adds FLUID_X_TOL = 1e-15 (data_fluid_model.F90) to every face
+# mole fraction and renormalizes before it calls Plato's Stefan-Maxwell
+# solver (NS_NLTE_diff_flux.F90, mass_diff_flux_SM). Plato's own
+# transport coefficients use X_TOL = 1e-14 the same way.
+mole_fraction_shifts = [1e-15, 1e-14]
+
+
+def diffusion_mole_fractions(case, composition):
+    if composition != "trace":
+        return mole_shares(case, composition)
+    mole_fractions = np.zeros(case.mech.num_species)
+    molecules = case.species_of_class("molecule")
+    mole_fractions[molecules] = 1.0 / len(molecules)
+    return mole_fractions
+
+
+def shift_mole_fractions(mole_fractions, shift):
+    """Adds *shift* to every mole fraction and renormalizes, as HEGEL's
+    comp_tol (fluid_model_nlte_utils.F90) and Plato's do."""
+    shifted = mole_fractions + shift
+    return shifted / shifted.sum()
+
+
+def mole_fraction_gradients(case, composition):
+    """:returns: A face gradient [1/m] towards the dissociated
+    composition over a millimetre; it sums to zero."""
+    target = "atomic" if composition == "dissociated" else "dissociated"
+    return (
+        diffusion_mole_fractions(case, target)
+        - diffusion_mole_fractions(case, composition)
+    ) / 1e-3
+
+
+def plato_diffusion_fluxes(case, temperature, mole_fractions, gradients,
+                           pressure=1e5):
+    """:returns: The fluxes HEGEL's mass_diff_flux_SM forms: Plato's
+    binary diffusion coefficients at the face state and its
+    Stefan-Maxwell solver, driven by the mole-fraction gradients."""
+    number_density = plato_number_density(
+        case, temperature, mole_fractions, pressure)
+    binary = case.oracle.binary_diffusion_coefficients(
+        number_density, np.atleast_1d(temperature), mole_fractions)
+    fluxes = plato_species_diffusion_fluxes(
+        case.oracle, np.atleast_1d(temperature), number_density,
+        mole_fractions, binary, gradients)
+    return fluxes, binary
+
+
+def assert_fluxes_close(actual, expected, rtol):
+    np.testing.assert_allclose(
+        actual, expected, rtol=rtol, atol=rtol * np.abs(expected).max())
+
+
+@block("transport")
+@pytest.mark.parametrize("shift", mole_fraction_shifts)
+@pytest.mark.parametrize("composition", diffusion_compositions)
+@pytest.mark.parametrize("state", transport_states)
+def test_diffusion_fluxes_from_binary_diffusivities_match_plato(
+        case, state, composition, shift):
+    require(case, plato_thermo=True)
+    fluxes_from = (
+        case.gas.get_species_diffusion_fluxes_from_binary_diffusivities)
+    temperature = case.temperature(state)
+    mole_fractions = shift_mole_fractions(
+        diffusion_mole_fractions(case, composition), shift)
+    gradients = mole_fraction_gradients(case, composition)
+    pressure = 1e5
+    expected, binary = plato_diffusion_fluxes(
+        case, temperature, mole_fractions, gradients, pressure)
+    # The release convention: binary diffusivities are D_ij times pressure.
+    actual = fluxes_from(
+        temperature, mole_fractions, pressure * binary, gradients)
+    assert_fluxes_close(np.asarray(actual), expected, rtol=1e-11)
+
+
+@block("transport")
+@pytest.mark.parametrize("composition", diffusion_compositions)
+@pytest.mark.parametrize("state", transport_states)
+def test_diffusion_fluxes_match_plato(case, state, composition):
+    require(case, plato_thermo=True)
+    fluxes = case.gas.get_species_diffusion_fluxes
+    temperature = case.temperature(state)
+    raw_mole_fractions = diffusion_mole_fractions(case, composition)
+    weighted = raw_mole_fractions * case.gas.molecular_weights
+    mass_fractions = weighted / weighted.sum()
+    mole_fractions = shift_mole_fractions(
+        raw_mole_fractions, case.oracle.mole_fraction_tolerance())
+    gradients = mole_fraction_gradients(case, composition)
+    expected, _ = plato_diffusion_fluxes(
+        case, temperature, mole_fractions, gradients)
+    actual = fluxes(temperature, mass_fractions, gradients)
+    assert_fluxes_close(np.asarray(actual), expected, rtol=1e-11)
+
+
+@block("transport")
+@pytest.mark.parametrize("composition", diffusion_compositions)
+def test_diffusion_fluxes_conserve_mass(case, composition):
+    require(case, plato_thermo=True)
+    temperature = case.temperature(transport_states[2])
+    mole_fractions = diffusion_mole_fractions(case, composition)
+    weighted = mole_fractions * case.gas.molecular_weights
+    fluxes = np.asarray(case.gas.get_species_diffusion_fluxes(
+        temperature, weighted / weighted.sum(),
+        mole_fraction_gradients(case, composition)))
+    assert abs(fluxes.sum()) <= 1e-13 * np.abs(fluxes).max()
+
+
+@block("transport")
+def test_batched_diffusion_fluxes_match_pointwise(case):
+    require(case, plato_thermo=True)
+    temperature, mass_fractions = batched_transport_states(case)
+    rng = np.random.default_rng(seed=2)
+    gradients = rng.normal(size=mass_fractions.shape)
+    gradients -= gradients.mean(axis=0)
+    batched = case.gas.get_species_diffusion_fluxes(
+        temperature, mass_fractions, gradients)
+    for k in range(mass_fractions.shape[1]):
+        pointwise = case.gas.get_species_diffusion_fluxes(
+            temperature[..., k], mass_fractions[:, k], gradients[:, k])
+        np.testing.assert_allclose(
+            np.asarray(batched)[:, k], pointwise, rtol=1e-13,
+            atol=1e-13 * np.abs(pointwise).max())
 
 # }}}

@@ -1116,6 +1116,88 @@ contains
 
     end subroutine get_species_effective_diffusivities
 
+<% stefan_maxwell = transport.stefan_maxwell %>
+    ! Regularized Stefan-Maxwell equations, as Plato solves them for a
+    ! neutral mixture whose chemical components are its species (grouped or
+    ! state-to-state levels are not supported). The mole fractions are used
+    ! as given (no shift), and the binary diffusivities are D_ij times
+    ! pressure. HEGEL's face flux (NS_NLTE_diff_flux.F90, mass_diff_flux_SM)
+    ! is this function with: the pressure p_f, the temperatures and the mole
+    ! fractions averaged over the face stencil (the wall state on a
+    ! gas-surface-interaction wall face), the mole fractions then shifted by
+    ! 1e-15 and renormalized, the face gradient of each mole fraction times
+    ! p_f / (n k T_h), which is 1 for a neutral gas, as gradient (on an
+    ! anchored gas-surface-interaction wall face, (X_w - X_L) / d_wall), and
+    ! B_face = p_f * 0.5 * (B_L / p_L + B_R / p_R) from the two face states L
+    ! and R only (the ghost state on a boundary face), as HEGEL averages the
+    ! cell D_ij in m^2/s.
+    subroutine get_species_diffusion_fluxes_from_binary_diffusivities( &
+        & temperature, mole_fractions, binary_diffusivities, &
+        & mole_fraction_gradients, fluxes)
+
+        GPU_ROUTINE(get_species_diffusion_fluxes_from_binary_diffusivities)
+
+        ${temperature_decl(real_type, bandit_mech)}
+        ${real_type}, intent(in),  dimension(${bandit_mech.num_species}) :: &
+            mole_fractions
+        ${real_type}, intent(in), dimension(${bandit_mech.num_species}, &
+            ${bandit_mech.num_species}) :: binary_diffusivities
+        ${real_type}, intent(in),  dimension(${bandit_mech.num_species}) :: &
+            mole_fraction_gradients
+        ${real_type}, intent(out), dimension(${bandit_mech.num_species}) :: &
+            fluxes
+
+        ${real_type}, dimension(${bandit_mech.num_species}) :: mass_fractions
+        ${real_type}, dimension(${bandit_mech.num_species}) :: solution
+        ${real_type}, dimension(${bandit_mech.num_species}, &
+            ${bandit_mech.num_species}) :: matrix
+        ${real_type}, dimension(${bandit_mech.num_species}) :: driving_forces
+        ${real_type} :: inverse_average_diffusivity
+
+        %for i, expr in enumerate(stefan_maxwell.mass_fractions):
+        mass_fractions(${i+1}) = ${cgm(expr)}
+        %endfor
+        inverse_average_diffusivity = &
+            ${cgm(stefan_maxwell.inverse_average_diffusivity)}
+        %for i, row in enumerate(stefan_maxwell.matrix):
+        %for j, expr in enumerate(row):
+        matrix(${i+1}, ${j+1}) = ${cgm(expr)}
+        %endfor
+        %endfor
+        driving_forces = -mole_fraction_gradients
+        call solve_transport_system(matrix, driving_forces, solution)
+        %for i, expr in enumerate(stefan_maxwell.flux_factors):
+        fluxes(${i+1}) = (${cgm(expr)}) * solution(${i+1})
+        %endfor
+
+    end subroutine get_species_diffusion_fluxes_from_binary_diffusivities
+
+    subroutine get_species_diffusion_fluxes(temperature, mass_fractions, &
+        & mole_fraction_gradients, fluxes)
+
+        GPU_ROUTINE(get_species_diffusion_fluxes)
+
+        ${temperature_decl(real_type, bandit_mech)}
+        ${real_type}, intent(in),  dimension(${bandit_mech.num_species}) :: &
+            mass_fractions
+        ${real_type}, intent(in),  dimension(${bandit_mech.num_species}) :: &
+            mole_fraction_gradients
+        ${real_type}, intent(out), dimension(${bandit_mech.num_species}) :: &
+            fluxes
+
+        ${real_type}, dimension(${bandit_mech.num_species}) :: mole_fractions
+        ${real_type}, dimension(${bandit_mech.num_species}, &
+            ${bandit_mech.num_species}) :: binary_diffusivities
+
+        call get_transport_mole_fractions(mass_fractions, mole_fractions)
+        call get_species_binary_mass_diffusivities(temperature, &
+            & binary_diffusivities)
+        call get_species_diffusion_fluxes_from_binary_diffusivities( &
+            & temperature, mole_fractions, binary_diffusivities, &
+            & mole_fraction_gradients, fluxes)
+
+    end subroutine get_species_diffusion_fluxes
+
     subroutine get_species_viscosities(temperature, viscosities)
 
         GPU_ROUTINE(get_species_viscosities)

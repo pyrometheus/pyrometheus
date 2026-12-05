@@ -49,6 +49,71 @@ the electron out of electron-impact reactions and evaluate their reverse
 rates at the heavy temperature; electron energy terms and ionized
 transport are not generated. For ions and electrons, use Mutation++.
 
+For neutral mixtures, Plato's transport includes the mass diffusion
+fluxes of its regularized Stefan-Maxwell equations, the model HEGEL
+uses with ``FLUID_MASS_DIFF = STEFAN_MAXWELL``.
+``get_species_diffusion_fluxes(temperature, mass_fractions,
+mole_fraction_gradients)`` returns them in kg/(m^2 s), driven by the
+mole-fraction gradients only (no pressure or thermal diffusion). Like
+the other transport functions, it adds Plato's tolerance (1e-14) to every
+mole fraction and renormalizes. The Stefan-Maxwell matrix is regularized
+with the mass conservation constraint, so the fluxes sum to zero when
+the gradients do. Both functions hold for mixtures whose chemical
+components are the species: Plato's grouped and state-to-state levels
+(the second branch of ``get_lev_diff_flux``) and its ionized
+(ambipolar) system are not ported.
+
+``get_species_diffusion_fluxes_from_binary_diffusivities`` uses the mole
+fractions as given, with no shift, and the binary diffusivities B_ij
+(D_ij times pressure), so that a flow solver can supply its own face
+values. HEGEL's face flux (``mass_diff_flux_SM`` in
+NS_NLTE_diff_flux.F90) is this function with:
+
+- the pressure p_f, the temperatures and the mole fractions averaged over
+  the face stencil (``side%avg``, ``avg_3d_fem`` in three dimensions,
+  face_grad_avg_3d_fem.F90), or the wall state on a
+  gas-surface-interaction wall face.
+- those mole fractions shifted by 1e-15 and renormalized (``comp_tol``,
+  fluid_model_nlte_utils.F90).
+- as mole-fraction gradients, the face gradient of each mole fraction
+  (``side%norm_gradient``) times p_f / (n k T_h), which is 1 for a
+  neutral gas, or on an anchored gas-surface-interaction wall face the
+  one-sided difference (X_w - X_L) / d_wall.
+- B_face = p_f 0.5 (B_L / p_L + B_R / p_R) from the two face states L and
+  R only, as HEGEL averages the cell D_ij in m^2/s. On a boundary face R
+  is the ghost state, whose D_ij HEGEL computes from the ghost state
+  (``map_phys_from_prim`` in NS_NLTE_var.F90, through
+  ``nlte_library_get_transp_coeff``).
+
+With the same inputs, the fluxes agree with Plato's solver to 1e-16 to
+5e-16 of the largest flux. ``get_species_diffusion_fluxes`` differs from
+it by about 1e-14 at Plato's collision-integral table nodes (its shift is
+1e-14, HEGEL's 1e-15) and by up to 6.5e-5 between them. That difference
+comes from the binary diffusivities: Plato interpolates its
+collision-integral tables linearly in temperature
+(transport_coll_int_neut.F90, ``coll_int``), while bandit evaluates the
+fits, and the two D_ij differ by 7.8e-5 at 1025 K and 1.8e-6 at 7525 K
+but by 4e-16 or less on the nodes. The parity tests use table nodes only.
+
+Plato reads the range and step of its collision-integral tables from
+the mixture file (TMIN_COLL_INT, TMAX_COLL_INT, DT_COLL_INT, by default
+200 K, 100200 K and 50 K, transport_data.F90, reported by Plato's Python
+interface, ``plato.Thermochemistry.collision_integral_table_range()``), and ``coll_int`` clamps the heavy
+temperature to that range before it interpolates (``apply_bound``),
+below the lowest and above the highest table temperature. bandit
+evaluates its fits at the actual temperature, so the two differ outside
+the range. Measured with live Plato for air5 TTv with the default
+range, N2-O2 air and p = 1e5 Pa, the relative differences are:
+
+- at 100 K: binary diffusivities 28%, diffusion fluxes 27%, viscosity
+  26%, translational-rotational conductivity 26%, vibrational
+  conductivity 27%.
+- at 150 K: about 12% for each of these.
+- at 199 K: 0.22% for each of these.
+
+Mixtures with a lower TMAX_COLL_INT (for example 40000 K) also
+differ above it.
+
 Building a mechanism
 --------------------
 
