@@ -163,13 +163,13 @@ def test_fortran_effective_diffusivities_match_plato(case, state, composition):
     np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=0)
 
 
-@pytest.mark.parametrize("position", range(3))
+@pytest.mark.parametrize("position", range(4))
 def test_fortran_transport_outside_the_tables_matches_plato(case, position):
     """Below and above the range of Plato's collision-integral tables,
     which Plato's coll_int clamps to."""
     low, high, _ = case.oracle.collision_integral_table_range()
-    state = [(0.5 * low, 0.5 * low), (low - 1.0, low - 1.0),
-             (1.2 * high, 0.1 * high)][position]
+    state = [(0.5 * low, 0.5 * low), (0.75 * low, 0.75 * low),
+             (low - 1.0, low - 1.0), (1.2 * high, 0.1 * high)][position]
     temperature = case.temperature(state)
     mole_fractions = case.mole_fractions("dissociated")
     number_density = case.number_density(temperature, mole_fractions)
@@ -187,6 +187,12 @@ def test_fortran_transport_outside_the_tables_matches_plato(case, position):
         np.atleast_1d(case.module.get_mixture_thermal_conductivities(
             temperature, case.mass_fractions("dissociated"))),
         case.oracle.thermal_conductivities(
+            number_density, plato_temperature, mole_fractions),
+        rtol=1e-11, atol=0)
+    np.testing.assert_allclose(
+        case.module.get_species_effective_diffusivities(
+            1e5, temperature, case.mass_fractions("dissociated")),
+        case.oracle.effective_diffusion_coefficients(
             number_density, plato_temperature, mole_fractions),
         rtol=1e-11, atol=0)
 

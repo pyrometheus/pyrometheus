@@ -446,6 +446,7 @@ class Thermochemistry:
         return shifted / self.pyro_np.sum(shifted, axis=0)
 
     def get_species_binary_mass_diffusivities(self, temperature):
+        collision_temperature = ${cgm(bandit_mech.collision_temperature_expr)}
         return self._pyro_make_array([
             %for row in transport.inverse_number_density_diffusivities:
             self._pyro_make_array([
@@ -458,6 +459,7 @@ class Thermochemistry:
 
     def get_species_effective_diffusivities(
             self, pressure, temperature, mass_fractions):
+        collision_temperature = ${cgm(bandit_mech.collision_temperature_expr)}
         mole_fractions = self._get_transport_mole_fractions(mass_fractions)
         number_density = pressure / (
             ${repr(boltzmann)} * ${cgm(bandit_mech.heavy_temperature)})
@@ -468,6 +470,7 @@ class Thermochemistry:
         ])
 
     def get_species_viscosities(self, temperature):
+        collision_temperature = ${cgm(bandit_mech.collision_temperature_expr)}
         return self._pyro_make_array([
             %for expr in transport.species_viscosities:
             ${cgm(expr)},
@@ -475,6 +478,7 @@ class Thermochemistry:
         ])
 
     def get_mixture_viscosity(self, temperature, mass_fractions):
+        collision_temperature = ${cgm(bandit_mech.collision_temperature_expr)}
         mole_fractions = self._get_transport_mole_fractions(mass_fractions)
         solution = self._pyro_linear_solve([
             %for row in transport.viscosity_matrix:
@@ -492,6 +496,7 @@ class Thermochemistry:
         )
 
     def get_mixture_thermal_conductivities(self, temperature, mass_fractions):
+        collision_temperature = ${cgm(bandit_mech.collision_temperature_expr)}
         mole_fractions = self._get_transport_mole_fractions(mass_fractions)
         solution = self._pyro_linear_solve([
             %for row in transport.conductivity_matrix:

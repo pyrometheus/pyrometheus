@@ -1341,6 +1341,9 @@ def evaluate_pair_integrals(case, i, j, heavy_temperature):
         "temperature": case.temperature((heavy_temperature,) * 3),
         "exp": np.exp, "log": np.log, "sqrt": np.sqrt,
     }
+    # Generated code computes the collision temperature once per call.
+    context["collision_temperature"] = evaluate(
+        case.mech.collision_temperature_expr, context)
     return {
         name: evaluate(getattr(integrals, name), context)
         for name in ("q_11", "q_22", "b_star", "c_star")

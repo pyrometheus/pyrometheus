@@ -842,7 +842,7 @@ class PlatoMechanism(BaseMechanism):
                 sigma_squared=sigma_squared,
                 coefficients=coefficients,
             ),
-            temperature=self.collision_integral_temperature(),
+            temperature=self.collision_temperature,
         )
 
     def collision_integral_temperature(self) -> p.ExpressionNode:

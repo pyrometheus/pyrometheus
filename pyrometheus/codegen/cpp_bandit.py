@@ -719,6 +719,8 @@ struct ${name}
     static Species2T get_species_binary_mass_diffusivities(
         TemperatureT const &temperature)
     {
+        const ScalarT collision_temperature =
+            ${cgm(bandit_mech.collision_temperature_expr)};
         Species2T binary_diffusivities;
         %for i, row in enumerate(transport.inverse_number_density_diffusivities):
         %for j, expr in enumerate(row):
@@ -733,6 +735,8 @@ struct ${name}
         ScalarT pressure, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
     {
+        const ScalarT collision_temperature =
+            ${cgm(bandit_mech.collision_temperature_expr)};
         const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
         const ScalarT number_density =
             pressure / (${float_to_cpp(boltzmann)} * ${cgm(heavy)});
@@ -746,6 +750,8 @@ struct ${name}
     PYRO_HOST_DEVICE
     static SpeciesT get_species_viscosities(TemperatureT const &temperature)
     {
+        const ScalarT collision_temperature =
+            ${cgm(bandit_mech.collision_temperature_expr)};
         SpeciesT viscosities;
         %for i, expr in enumerate(transport.species_viscosities):
         viscosities[${i}] = ${cgm(expr)};
@@ -757,6 +763,8 @@ struct ${name}
     static ScalarT get_mixture_viscosity(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
+        const ScalarT collision_temperature =
+            ${cgm(bandit_mech.collision_temperature_expr)};
         const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
         Species2T matrix;
         %for i, row in enumerate(transport.viscosity_matrix):
@@ -776,6 +784,8 @@ struct ${name}
     static TemperaturesT get_mixture_thermal_conductivities(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
+        const ScalarT collision_temperature =
+            ${cgm(bandit_mech.collision_temperature_expr)};
         const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
         Species2T matrix;
         %for i, row in enumerate(transport.conductivity_matrix):

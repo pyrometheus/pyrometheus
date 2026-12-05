@@ -70,6 +70,10 @@ class BaseMechanism:
     param_vals: np.ndarray = np.empty(shape=(0,), dtype=np.float64)
     pair_collision_integrals: List[List[PairCollisionIntegrals]] = None
     mixture_transport: MixtureTransport = None
+    #: The temperature the collision integrals are evaluated at, which
+    #: generated transport functions compute once and hold in
+    #: ``collision_temperature``. Set by :meth:`BaseMechanism.make_transport`.
+    collision_temperature_expr: p.ExpressionNode = None
     mole_fraction_tolerance: float = 0.0
     # Lowest temperature [K] at which rates, equilibrium constants and
     # energy transfer are evaluated; colder temperatures are raised to it.
@@ -375,10 +379,22 @@ class BaseMechanism:
     def make_pair_collision_integrals(
             self, species_index, partner_index) -> PairCollisionIntegrals:
         """:returns: The collision integrals between the species with
-        indices *species_index* and *partner_index*, in the heavy-particle
-        temperature.
+        indices *species_index* and *partner_index*, in
+        :attr:`collision_temperature`.
         """
         raise NotImplementedError
+
+    @property
+    def collision_temperature(self) -> p.Variable:
+        """:returns: The variable that holds, in generated transport
+        functions, the temperature the collision integrals are evaluated
+        at (see :meth:`collision_integral_temperature`)."""
+        return p.Variable("collision_temperature")
+
+    def collision_integral_temperature(self) -> p.ExpressionNode:
+        """:returns: The temperature the collision integrals are evaluated
+        at, by default the heavy-particle temperature."""
+        return self.heavy_temperature
 
     def make_internal_specific_heat_exprs(self) -> List[List[p.ExpressionNode]]:
         """:returns: The internal (non-translational) specific heats
@@ -518,6 +534,7 @@ class BaseMechanism:
         :class:`BaseMechanism.make_internal_specific_heat_exprs`.
         """
         assert self.mixture_transport is None
+        self.collision_temperature_expr = self.collision_integral_temperature()
         species = range(self.num_species)
         upper = {
             (i, j): self.make_pair_collision_integrals(i, j)
