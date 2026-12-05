@@ -471,9 +471,13 @@ class Thermochemistry:
     def get_species_diffusion_fluxes_from_binary_diffusivities(
             self, temperature, mole_fractions, binary_diffusivities,
             mole_fraction_gradients):
-        # Regularized Stefan-Maxwell equations, as Plato solves them.
-        # The mole fractions are taken as given (no floor), and the binary
-        # diffusivities are D_ij times pressure.
+        # Regularized Stefan-Maxwell equations, as Plato solves them for a
+        # neutral mixture whose chemical components are its species (grouped or
+        # state-to-state levels are not supported). The mole fractions are taken
+        # as given (no floor), and the binary diffusivities are D_ij times
+        # pressure. HEGEL's face flux is this function with the face mole
+        # fractions floored at 1e-15 and, since HEGEL averages the cell D_ij in
+        # m^2/s, B_face = p_f * 0.5 * (B_L / p_L + B_R / p_R).
         mass_fractions = self._pyro_make_array([
             %for expr in stefan_maxwell.mass_fractions:
             ${cgm(expr)},

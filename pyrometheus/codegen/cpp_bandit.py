@@ -744,9 +744,13 @@ struct ${name}
     }
 
 <% stefan_maxwell = transport.stefan_maxwell %>
-    // Regularized Stefan-Maxwell equations, as Plato solves them. The
-    // mole fractions are taken as given (no floor), and the binary
-    // diffusivities are D_ij times pressure.
+    // Regularized Stefan-Maxwell equations, as Plato solves them for a
+    // neutral mixture whose chemical components are its species (grouped or
+    // state-to-state levels are not supported). The mole fractions are taken
+    // as given (no floor), and the binary diffusivities are D_ij times
+    // pressure. HEGEL's face flux is this function with the face mole
+    // fractions floored at 1e-15 and, since HEGEL averages the cell D_ij in
+    // m^2/s, B_face = p_f * 0.5 * (B_L / p_L + B_R / p_R).
     PYRO_HOST_DEVICE
     static SpeciesT get_species_diffusion_fluxes_from_binary_diffusivities(
         TemperatureT const &temperature, SpeciesT const &mole_fractions,

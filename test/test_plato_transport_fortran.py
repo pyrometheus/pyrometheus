@@ -175,7 +175,8 @@ def test_fortran_diffusion_fluxes_match_plato(case, state, composition):
     floor = case.oracle.mole_fraction_tolerance()
     shifted = raw_mole_fractions + floor
     mole_fractions = shifted / shifted.sum()
-    # From this composition towards the dissociated one over a millimetre.
+    # One gradient for every composition: from the atomic composition to
+    # the dissociated one over a millimetre. It sums to zero.
     gradients = (case.mole_fractions("dissociated")
                  - case.mole_fractions("atomic")) / 1e-3
     pressure = 1e5

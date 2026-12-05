@@ -124,6 +124,11 @@ class StefanMaxwellDiffusion:
     mole-fraction gradients as the only driving forces (no pressure or
     thermal diffusion).
 
+    The model holds when the chemical components are the species. Plato's
+    second branch of ``get_lev_diff_flux`` (transport_flux.F90), for
+    grouped or state-to-state levels of one component, is not ported, nor
+    is its ionized (ambipolar) system.
+
     With B_ij = p D_ij, the binary diffusivities times pressure, the
     system is
 

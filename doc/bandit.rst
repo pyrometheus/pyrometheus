@@ -59,8 +59,19 @@ Stefan-Maxwell matrix is regularized with the mass conservation
 constraint, so the fluxes sum to zero when the gradients do.
 ``get_species_diffusion_fluxes_from_binary_diffusivities`` takes the
 mole fractions as given, with no floor, and the binary diffusivities
-(D_ij times pressure), so that a flow solver can apply its own floor and
-face averages.
+B_ij (D_ij times pressure), so that a flow solver can apply its own floor
+and face averages. HEGEL's face flux is this function with the face mole
+fractions floored at 1e-15 and, as HEGEL averages the cell D_ij in
+m^2/s, B_face = p_f 0.5 (B_L / p_L + B_R / p_R). Both functions hold for
+mixtures whose chemical components are the species: Plato's grouped and
+state-to-state levels and its ionized (ambipolar) system are not ported.
+
+With the same inputs, the fluxes agree with Plato's solver to 1e-16 to
+5e-16 of the largest flux. ``get_species_diffusion_fluxes`` differs from
+it by about 1e-14 at Plato's collision-integral table nodes (its
+mole-fraction floor is 1e-14, HEGEL's 1e-15) and by up to 6.5e-5 between
+nodes, where Plato interpolates its tables linearly and bandit evaluates
+the fits. The parity tests use table nodes only.
 
 Building a mechanism
 --------------------
