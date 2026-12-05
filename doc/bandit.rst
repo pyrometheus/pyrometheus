@@ -44,6 +44,12 @@ NASA fits were recorded with Plato's ``python-interface`` branch at
 mixture thermal conductivities of air5 above 20000 K were recorded
 again that way, as the earlier ones predate that commit.
 
+As Plato does, the generated transport evaluates the collision integrals
+at the heavy temperature held to the range of Plato's collision-integral
+tables. The range comes from the mixture file (TMIN_COLL_INT and
+TMAX_COLL_INT, by default 200 K and 100200 K), so cold free streams and
+walls below 200 K get Plato's transport properties.
+
 With Plato's ionized mixtures (``air11``), the generated kinetics leave
 the electron out of electron-impact reactions and evaluate their reverse
 rates at the heavy temperature; electron energy terms and ionized
