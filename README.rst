@@ -87,6 +87,51 @@ to the include path of a program built against Kokkos (C++20 with Kokkos 5)::
 Arguments are views, with the cell index first (an array parameter reads
 a view of one more rank), or plain scalars shared by every cell.
 
+The per-cell arrays are ``PYRO_ARRAY<T, N>``, ``std::array`` unless
+``PYRO_ARRAY`` is defined before the generated header is included. For
+device code define it as ``Kokkos::Array``, whose members are device
+functions::
+
+    #include <Kokkos_Core.hpp>
+    #define PYRO_HOST_DEVICE KOKKOS_INLINE_FUNCTION
+    #define PYRO_ARRAY Kokkos::Array
+    #include "air5_plato.hpp"
+
+``PYRO_ARRAY`` must be the same in every translation unit of a program,
+as the generated types differ otherwise.
+
+With ``std::array`` under nvcc, build with ``--expt-relaxed-constexpr``:
+its members are ``constexpr`` host functions, and without the flag nvcc
+only warns (``#20013-D``) while, on an H100 (CUDA 12.6, Kokkos 5.2.1), a
+kernel that calls a generated function does not run, with no error from
+``cudaDeviceSynchronize`` or ``cudaGetLastError``.
+
+The scalar type is a template parameter, so the same functions run with a
+forward automatic-differentiation type, such as
+``pyro::air5_plato<Sacado::Fad::SFad<double, 8>>``: conditional
+expressions convert both branches to the scalar type, function bodies
+spell the mechanism constants as literals instead of reading the host
+``static constexpr`` members, and the transport functions evaluate the
+collision-integral fits once per call. ``test_cpp_kokkos_sacado`` checks
+values against ``double`` and derivatives against central differences
+in a Kokkos kernel when ``$PYRO_KOKKOS_ROOT`` and ``$PYRO_SACADO_ROOT``
+are set. It was also run by hand on an H100 (CUDA 12.6, nvcc, sm_90,
+Kokkos 5.2.1, Trilinos 17.2.1 Sacado) with ``PYRO_ARRAY = Kokkos::Array``
+and no relaxed-constexpr flag, for air5 TTv and air11 TTvTe. The air11
+mixtures have no generated transport, so the transport functions were
+run with Sacado on the GPU for air5 only.
+
+For ``double`` these changes give bitwise the same results on a host
+compiler that does not fuse multiply-adds across statements. Compilers
+that do (``-ffp-contract=fast``, nvcc's default ``--fmad=true``) may give
+round-off differences. One measurement with Apple Clang at ``-O3
+-ffp-contract=fast`` on 20000 random air5 states found about 1% of the
+transport entries differing by about 1 ulp, while a run at ``-O1`` with
+the same flag found none. nvcc was not compared bitwise. For
+``ScalarT = float``, converting both branches of a conditional to ``ScalarT`` rounds a ``double`` constant
+branch to ``float``, and the reduced collision integrals are now held in
+``float``, where both were previously evaluated in ``double``.
+
 Cite me:
 
 .. code-block:: bibtex

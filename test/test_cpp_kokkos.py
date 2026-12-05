@@ -131,6 +131,7 @@ functions_to_map = {
 }
 
 driver_tpl = """
+{array_setup}
 #include "{header_name}"
 #include "pyrometheus_kokkos.hpp"
 
@@ -204,18 +205,28 @@ call_tpl = """
 """
 
 
-def driver_source(struct_name, names):
+# How the driver sets the generated code's array type (PYRO_ARRAY).
+array_setups = {
+    "std_array": "",
+    "kokkos_array": "#include <Kokkos_Core.hpp>\n#define PYRO_ARRAY Kokkos::Array",
+}
+
+
+def driver_source(struct_name, names, array="std_array"):
     calls = ""
     for name in names:
         arguments = functions_to_map[name]
         calls += call_tpl.format(name=name, arguments=", ".join(arguments))
     return driver_tpl.format(
+        array_setup=array_setups[array],
         header_name=f"{struct_name}.hpp", struct_name=struct_name, calls=calls)
 
 
-def build_driver(tmp_path, root, header, struct_name, names):
+def build_driver(tmp_path, root, header, struct_name, names,
+                 array="std_array"):
     (tmp_path / f"{struct_name}.hpp").write_text(header)
-    (tmp_path / "driver.cpp").write_text(driver_source(struct_name, names))
+    (tmp_path / "driver.cpp").write_text(
+        driver_source(struct_name, names, array))
     (tmp_path / "CMakeLists.txt").write_text(f"""
 cmake_minimum_required(VERSION 3.18)
 project(pyro_kokkos_driver CXX)
@@ -275,14 +286,17 @@ def backend(request):
     return request.param
 
 
-def test_kokkos_map_matches_generated_python(spec, mech, backend, tmp_path):
+@pytest.mark.parametrize("array", list(array_setups))
+def test_kokkos_map_matches_generated_python(
+        spec, mech, backend, array, tmp_path):
     kokkos_root = kokkos_roots[backend]
     header = CppBanditCodeGenerator.generate("kokkos_mech", mech)
     gas = make_python_gas(mech)
     names = [name for name in functions_to_map if hasattr(gas, name)]
     assert "get_net_production_rates" in names
 
-    driver = build_driver(tmp_path, kokkos_root, header, "kokkos_mech", names)
+    driver = build_driver(
+        tmp_path, kokkos_root, header, "kokkos_mech", names, array)
     inputs = tmp_path / "inputs.txt"
     density, temperature, mass_fractions = write_inputs(inputs, mech)
     results = run_driver(driver, inputs, kokkos_launchers[backend])

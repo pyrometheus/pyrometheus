@@ -10,6 +10,7 @@ from numbers import Number
 import numpy as np
 import pymbolic.primitives as p
 from mako.template import Template
+from pymbolic.mapper import IdentityMapper, WalkMapper
 from pymbolic.mapper.stringifier import (
     StringifyMapper, PREC_NONE, PREC_CALL, PREC_PRODUCT, PREC_UNARY,
     PREC_LOGICAL_AND, PREC_LOGICAL_OR, PREC_IF,
@@ -128,11 +129,69 @@ class CppExpressionMapper(StringifyMapper):
             enclosing_prec, PREC_LOGICAL_OR)
 
     def map_if(self, expr, enclosing_prec, *args, **kwargs):
-        return "(%s ? %s : %s)" % (
+        # Both branches become ScalarT: with an automatic-differentiation
+        # type (such as Sacado's), they are otherwise expression templates
+        # of different types, which a conditional cannot join. For double
+        # the conversion does nothing.
+        return "(%s ? ScalarT(%s) : ScalarT(%s))" % (
             self.rec(expr.condition, PREC_IF, *args, **kwargs),
             self.rec(expr.then, PREC_IF, *args, **kwargs),
             self.rec(expr.else_, PREC_IF, *args, **kwargs),
         )
+
+# }}}
+
+
+# {{{ reduced collision integrals
+
+class _ExponentialCollector(WalkMapper):
+    """Collects the outermost ``exp`` calls of an expression."""
+
+    def __init__(self):
+        self.found = {}
+
+    def map_call(self, expr, *args, **kwargs):
+        if expr.function == p.Variable("exp"):
+            self.found.setdefault(expr, None)
+            return
+        super().map_call(expr, *args, **kwargs)
+
+
+class _ExponentialSubstitutor(IdentityMapper):
+    """Replaces the calls in *table* by their variables."""
+
+    def __init__(self, table):
+        self.table = table
+
+    def map_call(self, expr, *args, **kwargs):
+        if expr in self.table:
+            return self.table[expr]
+        return super().map_call(expr, *args, **kwargs)
+
+
+def reduced_collision_integrals(bandit_mech):
+    """:returns: The reduced collision integrals Omega(l,s)* of every
+    species pair, each an ``exp`` of a fit in the heavy temperature, and a
+    function that rewrites a transport expression to read them from the
+    array ``reduced_collision_integrals``.
+
+    Every transport matrix entry repeats the integrals of its pair; with
+    an automatic-differentiation scalar the repeated fits made the
+    mixture viscosity alone take over ten minutes to compile under nvcc.
+    Computed once per call, they are the same values, so double results
+    do not change.
+    """
+    collector = _ExponentialCollector()
+    for row in bandit_mech.pair_collision_integrals:
+        for integrals in row:
+            for name in ("q_11", "q_22", "a_star", "b_star"):
+                collector(getattr(integrals, name))
+    exponentials = list(collector.found)
+    table = {
+        expr: p.Variable("reduced_collision_integrals")[index]
+        for index, expr in enumerate(exponentials)
+    }
+    return exponentials, _ExponentialSubstitutor(table)
 
 # }}}
 
@@ -159,6 +218,16 @@ header_tpl = Template("""
 #endif
 #endif
 
+// The fixed-size array type of the per-cell quantities: std::array unless
+// PYRO_ARRAY names another template of the same shape, <element type,
+// size>, before this header is included. Kokkos::Array, for example, has
+// device member functions; std::array's are constexpr host functions,
+// which nvcc calls from device code only with --expt-relaxed-constexpr.
+// Every translation unit of a program must see the same PYRO_ARRAY.
+#ifndef PYRO_ARRAY
+#define PYRO_ARRAY std::array
+#endif
+
 namespace pyro {
 
 using std::exp;
@@ -173,10 +242,10 @@ struct ${name}
     static constexpr int num_reactions = ${bandit_mech.num_reactions};
     static constexpr int num_temperatures = ${bandit_mech.num_temp};
 
-    using SpeciesT = std::array<ScalarT, num_species>;
-    using Species2T = std::array<SpeciesT, num_species>;
-    using ReactionsT = std::array<ScalarT, num_reactions>;
-    using TemperaturesT = std::array<ScalarT, num_temperatures>;
+    using SpeciesT = PYRO_ARRAY<ScalarT, num_species>;
+    using Species2T = PYRO_ARRAY<SpeciesT, num_species>;
+    using ReactionsT = PYRO_ARRAY<ScalarT, num_reactions>;
+    using TemperaturesT = PYRO_ARRAY<ScalarT, num_temperatures>;
     using TemperatureT = ${temperature_type(bandit_mech)};
 
     static constexpr double one_atm =
@@ -209,9 +278,9 @@ struct ${name}
     PYRO_HOST_DEVICE
     static ScalarT get_specific_gas_constant(SpeciesT const &mass_fractions)
     {
-        return gas_constant * (
+        return ${gas_constant} * (
             %for i in range(bandit_mech.num_species):
-            + inv_molecular_weights[${i}] * mass_fractions[${i}]
+            + ${inverse_weight(i)} * mass_fractions[${i}]
             %endfor
         );
     }
@@ -221,7 +290,7 @@ struct ${name}
     {
         return 1.0 / (
             %for i in range(bandit_mech.num_species):
-            + inv_molecular_weights[${i}] * mass_fractions[${i}]
+            + ${inverse_weight(i)} * mass_fractions[${i}]
             %endfor
         );
     }
@@ -233,7 +302,7 @@ struct ${name}
         SpeciesT mole_fractions;
         %for i in range(bandit_mech.num_species):
         mole_fractions[${i}] =
-            inv_molecular_weights[${i}] * mass_fractions[${i}] * mix_mol_weight;
+            ${inverse_weight(i)} * mass_fractions[${i}] * mix_mol_weight;
         %endfor
         return mole_fractions;
     }
@@ -261,7 +330,7 @@ struct ${name}
         SpeciesT concentrations;
         %for i in range(bandit_mech.num_species):
         concentrations[${i}] =
-            density * mass_fractions[${i}] * inv_molecular_weights[${i}];
+            density * mass_fractions[${i}] * ${inverse_weight(i)};
         %endfor
         return concentrations;
     }
@@ -272,7 +341,7 @@ struct ${name}
     {
         return (
             %for i in range(bandit_mech.num_species):
-            + inv_molecular_weights[${i}] * mass_fractions[${i}]
+            + ${inverse_weight(i)} * mass_fractions[${i}]
                 * spec_property[${i}]
             %endfor
         );
@@ -330,7 +399,7 @@ struct ${name}
     static ScalarT get_mixture_specific_heat_cp_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
-        return gas_constant * get_mass_average_property(
+        return ${gas_constant} * get_mass_average_property(
             mass_fractions, get_species_specific_heats_cp_r(temperature));
     }
 
@@ -338,7 +407,7 @@ struct ${name}
     static ScalarT get_mixture_specific_heat_cv_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
-        return gas_constant * get_mass_average_property(
+        return ${gas_constant} * get_mass_average_property(
             mass_fractions, get_species_specific_heats_cv_r(temperature));
     }
 
@@ -346,7 +415,7 @@ struct ${name}
     static ScalarT get_mixture_enthalpy_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
-        return gas_constant * ${temperature_leading_term(bandit_mech)}
+        return ${gas_constant} * ${temperature_leading_term(bandit_mech)}
             * get_mass_average_property(
                 mass_fractions, get_species_enthalpies_rt(temperature));
     }
@@ -355,7 +424,7 @@ struct ${name}
     static ScalarT get_mixture_internal_energy_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
-        return gas_constant * ${temperature_leading_term(bandit_mech)}
+        return ${gas_constant} * ${temperature_leading_term(bandit_mech)}
             * get_mass_average_property(
                 mass_fractions, get_species_internal_energies_rt(temperature));
     }
@@ -413,7 +482,7 @@ struct ${name}
 
     %if bandit_mech.has_falloff_reactions():
 <% num_falloff = len(bandit_mech.falloff_reactions) %>
-    using FalloffT = std::array<ScalarT, ${num_falloff}>;
+    using FalloffT = PYRO_ARRAY<ScalarT, ${num_falloff}>;
 
     PYRO_HOST_DEVICE
     static FalloffT get_falloff_rates(
@@ -515,7 +584,8 @@ struct ${name}
 
     %if opts.compute_jacobian:
 <% num_variables = 1 + bandit_mech.num_temp + bandit_mech.num_species %>
-    using JacobianT = std::array<std::array<ScalarT, ${num_variables}>, num_species>;
+    using JacobianT =
+        PYRO_ARRAY<PYRO_ARRAY<ScalarT, ${num_variables}>, num_species>;
 
     // jacobian[i][j] = d omega[i] / d x[j], with x = [density,
     // temperature[0..num_temperatures), mass_fractions[0..num_species)].
@@ -562,10 +632,10 @@ struct ${name}
     }
 
     PYRO_HOST_DEVICE
-    static std::array<ScalarT, ${num_vt}> get_pressure_relaxation_times(
+    static PYRO_ARRAY<ScalarT, ${num_vt}> get_pressure_relaxation_times(
         TemperatureT const &temperature)
     {
-        std::array<ScalarT, ${num_vt}> relaxation_times;
+        PYRO_ARRAY<ScalarT, ${num_vt}> relaxation_times;
         %for i, expr in enumerate(bandit_mech.pressure_relaxation_time_exprs):
         relaxation_times[${i}] = ${cgm(expr)};
         %endfor
@@ -679,7 +749,22 @@ struct ${name}
 <%
     transport = bandit_mech.mixture_transport
     heavy = bandit_mech.heavy_temperature
+    omegas, hoist = reduced_collision_integrals(bandit_mech)
+    num_omegas = len(omegas)
 %>
+    // The reduced collision integrals Omega(l,s)* of the species pairs,
+    // which every transport function below reads once.
+    PYRO_HOST_DEVICE
+    static PYRO_ARRAY<ScalarT, ${num_omegas}> get_reduced_collision_integrals(
+        TemperatureT const &temperature)
+    {
+        PYRO_ARRAY<ScalarT, ${num_omegas}> reduced_collision_integrals;
+        %for index, expr in enumerate(omegas):
+        reduced_collision_integrals[${index}] = ${cgm(expr)};
+        %endfor
+        return reduced_collision_integrals;
+    }
+
     PYRO_HOST_DEVICE
     static SpeciesT get_transport_mole_fractions(SpeciesT const &mass_fractions)
     {
@@ -719,10 +804,12 @@ struct ${name}
     static Species2T get_species_binary_mass_diffusivities(
         TemperatureT const &temperature)
     {
+        const auto reduced_collision_integrals =
+            get_reduced_collision_integrals(temperature);
         Species2T binary_diffusivities;
         %for i, row in enumerate(transport.inverse_number_density_diffusivities):
         %for j, expr in enumerate(row):
-        binary_diffusivities[${i}][${j}] = ${cgm(boltzmann * heavy / expr)};
+        binary_diffusivities[${i}][${j}] = ${cgm(hoist(boltzmann * heavy / expr))};
         %endfor
         %endfor
         return binary_diffusivities;
@@ -736,9 +823,11 @@ struct ${name}
         const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
         const ScalarT number_density =
             pressure / (${float_to_cpp(boltzmann)} * ${cgm(heavy)});
+        const auto reduced_collision_integrals =
+            get_reduced_collision_integrals(temperature);
         SpeciesT diffusivities;
         %for i, expr in enumerate(transport.number_density_effective_diffusivities):
-        diffusivities[${i}] = (${cgm(expr)}) / number_density;
+        diffusivities[${i}] = (${cgm(hoist(expr))}) / number_density;
         %endfor
         return diffusivities;
     }
@@ -746,9 +835,11 @@ struct ${name}
     PYRO_HOST_DEVICE
     static SpeciesT get_species_viscosities(TemperatureT const &temperature)
     {
+        const auto reduced_collision_integrals =
+            get_reduced_collision_integrals(temperature);
         SpeciesT viscosities;
         %for i, expr in enumerate(transport.species_viscosities):
-        viscosities[${i}] = ${cgm(expr)};
+        viscosities[${i}] = ${cgm(hoist(expr))};
         %endfor
         return viscosities;
     }
@@ -758,10 +849,12 @@ struct ${name}
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
         const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
+        const auto reduced_collision_integrals =
+            get_reduced_collision_integrals(temperature);
         Species2T matrix;
         %for i, row in enumerate(transport.viscosity_matrix):
         %for j, expr in enumerate(row):
-        matrix[${i}][${j}] = ${cgm(expr)};
+        matrix[${i}][${j}] = ${cgm(hoist(expr))};
         %endfor
         %endfor
         const SpeciesT solution = solve_transport_system(matrix, mole_fractions);
@@ -777,16 +870,18 @@ struct ${name}
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
         const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
+        const auto reduced_collision_integrals =
+            get_reduced_collision_integrals(temperature);
         Species2T matrix;
         %for i, row in enumerate(transport.conductivity_matrix):
         %for j, expr in enumerate(row):
-        matrix[${i}][${j}] = ${cgm(expr)};
+        matrix[${i}][${j}] = ${cgm(hoist(expr))};
         %endfor
         %endfor
         const SpeciesT solution = solve_transport_system(matrix, mole_fractions);
         TemperaturesT conductivities;
         %for k, expr in enumerate(transport.internal_conductivities):
-        conductivities[${k}] = ${cgm(expr)};
+        conductivities[${k}] = ${cgm(hoist(expr))};
         %endfor
         %for i in range(bandit_mech.num_species):
         conductivities[0] += mole_fractions[${i}] * solution[${i}];
@@ -850,9 +945,16 @@ class CppBanditCodeGenerator(CodeGenerator):
             rate_temperature=bandit_mech.rate_temperature_name,
             str_np=str_np,
             float_to_cpp=float_to_cpp,
+            # Device code cannot read host constants such as the static
+            # constexpr members, so function bodies spell them as
+            # literals, the same decimal strings as the members.
+            gas_constant=float_to_cpp(bandit_mech.namespace.gas_constant),
+            inverse_weight=lambda i: float_to_cpp(
+                (1 / bandit_mech.molecular_weights)[i]),
             boltzmann=transport_boltzmann,
             temperature_type=temperature_type,
             temperature_leading_term=temperature_leading_term,
+            reduced_collision_integrals=reduced_collision_integrals,
         ).strip() + "\n"
 
 
