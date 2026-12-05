@@ -467,6 +467,46 @@ class Thermochemistry:
             %endfor
         ])
 
+<% stefan_maxwell = transport.stefan_maxwell %>
+    def get_species_diffusion_fluxes_from_binary_diffusivities(
+            self, temperature, mole_fractions, binary_diffusivities,
+            mole_fraction_gradients):
+        # Regularized Stefan-Maxwell equations, as Plato solves them.
+        # The mole fractions are taken as given (no floor), and the binary
+        # diffusivities are D_ij times pressure.
+        mass_fractions = self._pyro_make_array([
+            %for expr in stefan_maxwell.mass_fractions:
+            ${cgm(expr)},
+            %endfor
+        ])
+        inverse_average_diffusivity = (
+            ${cgm(stefan_maxwell.inverse_average_diffusivity)})
+        solution = self._pyro_linear_solve([
+            %for row in stefan_maxwell.matrix:
+            [
+                %for expr in row:
+                ${cgm(expr)},
+                %endfor
+            ],
+            %endfor
+        ], [
+            %for i in range(bandit_mech.num_species):
+            -mole_fraction_gradients[${i}],
+            %endfor
+        ])
+        return self._pyro_make_array([
+            %for i, expr in enumerate(stefan_maxwell.flux_factors):
+            ${cgm(expr)} * solution[${i}],
+            %endfor
+        ])
+
+    def get_species_diffusion_fluxes(
+            self, temperature, mass_fractions, mole_fraction_gradients):
+        return self.get_species_diffusion_fluxes_from_binary_diffusivities(
+            temperature, self._get_transport_mole_fractions(mass_fractions),
+            self.get_species_binary_mass_diffusivities(temperature),
+            mole_fraction_gradients)
+
     def get_species_viscosities(self, temperature):
         return self._pyro_make_array([
             %for expr in transport.species_viscosities:

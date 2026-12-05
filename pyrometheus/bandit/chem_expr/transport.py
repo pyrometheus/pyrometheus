@@ -116,6 +116,105 @@ def inverse_number_density_diffusivity_expr(
 
 
 @dataclass
+class StefanMaxwellDiffusion:
+    """Mass diffusion fluxes of a neutral mixture from the regularized
+    Stefan-Maxwell equations, as Plato forms and solves them
+    (``get_Stefan_Maxwell_tranp_mat_neut`` in transport_matrix.F90 and
+    ``Stefan_Maxwell_neut_diff_flux`` in transport_flux.F90), with
+    mole-fraction gradients as the only driving forces (no pressure or
+    thermal diffusion).
+
+    With B_ij = p D_ij, the binary diffusivities times pressure, the
+    system is
+
+    .. math::
+
+        \\sum_j G_{ij} u_j = -d_i, \\quad
+        G_{ij} = \\delta_{ij} \\sum_{k \\neq i} \\frac{X_i X_k}{B_{ik}}
+            - (1 - \\delta_{ij}) \\frac{X_i X_j}{B_{ij}}
+            + \\frac{y_i y_j}{\\bar{B}},
+
+    with y_i = M_i X_i / sum_k M_k X_k the mass fractions of the mole
+    fractions X_i and B-bar the mean of B_ij over the pairs i < j. The
+    last term makes the singular Stefan-Maxwell matrix symmetric positive
+    definite and gives sum_i y_i u_i = 0, so the fluxes
+    J_i = M_i X_i u_i / (R T) sum to zero when the d_i do. u_i is the
+    diffusion velocity times pressure, so J_i does not depend on
+    pressure.
+
+    The expressions use ``mole_fractions[i]``,
+    ``binary_diffusivities[i][j]`` and the intermediate variables
+    ``mass_fractions[i]`` and ``inverse_average_diffusivity``.
+
+    .. attribute:: mass_fractions
+
+        y_i in terms of the mole fractions.
+
+    .. attribute:: inverse_average_diffusivity
+
+        1 / B-bar.
+
+    .. attribute:: matrix
+
+        G_ij.
+
+    .. attribute:: flux_factors
+
+        M_i X_i / (R T), which turn the solution u_i into J_i
+        [kg/(m^2 s)].
+    """
+    molar_masses: InitVar[np.ndarray]
+    temperature: InitVar[p.ExpressionNode]
+    mass_fractions: list = field(init=False)
+    inverse_average_diffusivity: p.ExpressionNode = field(init=False)
+    matrix: list = field(init=False)
+    flux_factors: list = field(init=False)
+
+    def __post_init__(self, molar_masses, temperature):
+        num_species = len(molar_masses)
+        species = range(num_species)
+        mole_fractions = p.Variable("mole_fractions")
+        diffusivities = p.Variable("binary_diffusivities")
+        mass_fractions = p.Variable("mass_fractions")
+        inverse_average = p.Variable("inverse_average_diffusivity")
+
+        mixture_molar_mass = sum(
+            molar_masses[k] * mole_fractions[k] for k in species)
+        self.mass_fractions = [
+            molar_masses[i] * mole_fractions[i] / mixture_molar_mass
+            for i in species
+        ]
+        # A single species has no pair; its self-diffusivity stands in.
+        pairs = [(i, j) for i in species for j in species if i < j] \
+            or [(0, 0)]
+        self.inverse_average_diffusivity = len(pairs) / sum(
+            diffusivities[i][j] for i, j in pairs)
+
+        def stefan_maxwell(i, j):
+            if i != j:
+                return -(mole_fractions[i] * mole_fractions[j]
+                         / diffusivities[i][j])
+            return sum(
+                mole_fractions[i] * mole_fractions[k] / diffusivities[i][k]
+                for k in species if k != i
+            )
+
+        self.matrix = [
+            [
+                stefan_maxwell(i, j)
+                + mass_fractions[i] * mass_fractions[j] * inverse_average
+                for j in species
+            ]
+            for i in species
+        ]
+        self.flux_factors = [
+            molar_masses[i] * mole_fractions[i]
+            / (_universal_gas_constant * temperature)
+            for i in species
+        ]
+
+
+@dataclass
 class MixtureTransport:
     """First-order Chapman-Enskog transport of a heavy-particle mixture,
     following the symmetric transport systems of Devoto and of Ferziger
@@ -142,6 +241,11 @@ class MixtureTransport:
 
         n D_i of each species in the mixture, from
         D_i = (1 - X_i) / (sum_j X_j / D_ij - X_i / D_ii).
+
+    .. attribute:: stefan_maxwell
+
+        The regularized Stefan-Maxwell diffusion fluxes, a
+        :class:`StefanMaxwellDiffusion`.
     """
     molar_masses: InitVar[np.ndarray]
     pair_collision_integrals: InitVar[List[List[PairCollisionIntegrals]]]
@@ -153,10 +257,13 @@ class MixtureTransport:
     conductivity_matrix: list = field(init=False)
     internal_conductivities: list = field(init=False)
     number_density_effective_diffusivities: list = field(init=False)
+    stefan_maxwell: StefanMaxwellDiffusion = field(init=False)
 
     def __post_init__(self, molar_masses, pair_collision_integrals,
                       temperature, internal_specific_heats):
         num_species = len(molar_masses)
+        self.stefan_maxwell = StefanMaxwellDiffusion(
+            molar_masses=molar_masses, temperature=temperature)
         mole_fractions = p.Variable("mole_fractions")
         species = range(num_species)
 
