@@ -10,6 +10,7 @@ from numbers import Number
 import numpy as np
 import pymbolic.primitives as p
 from mako.template import Template
+from pymbolic.mapper import IdentityMapper, WalkMapper
 from pymbolic.mapper.stringifier import (
     StringifyMapper, PREC_NONE, PREC_CALL, PREC_PRODUCT, PREC_UNARY,
     PREC_LOGICAL_AND, PREC_LOGICAL_OR, PREC_IF,
@@ -137,6 +138,60 @@ class CppExpressionMapper(StringifyMapper):
             self.rec(expr.then, PREC_IF, *args, **kwargs),
             self.rec(expr.else_, PREC_IF, *args, **kwargs),
         )
+
+# }}}
+
+
+# {{{ reduced collision integrals
+
+class _ExponentialCollector(WalkMapper):
+    """Collects the outermost ``exp`` calls of an expression."""
+
+    def __init__(self):
+        self.found = {}
+
+    def map_call(self, expr, *args, **kwargs):
+        if expr.function == p.Variable("exp"):
+            self.found.setdefault(expr, None)
+            return
+        super().map_call(expr, *args, **kwargs)
+
+
+class _ExponentialSubstitutor(IdentityMapper):
+    """Replaces the calls in *table* by their variables."""
+
+    def __init__(self, table):
+        self.table = table
+
+    def map_call(self, expr, *args, **kwargs):
+        if expr in self.table:
+            return self.table[expr]
+        return super().map_call(expr, *args, **kwargs)
+
+
+def reduced_collision_integrals(bandit_mech):
+    """:returns: The reduced collision integrals Omega(l,s)* of every
+    species pair, each an ``exp`` of a fit in the heavy temperature, and a
+    function that rewrites a transport expression to read them from the
+    array ``reduced_collision_integrals``.
+
+    Every transport matrix entry repeats the integrals of its pair; with
+    an automatic-differentiation scalar the repeated fits made the
+    mixture viscosity alone take over ten minutes to compile under nvcc.
+    Computed once per call, they are the same values, so double results
+    do not change.
+    """
+    collector = _ExponentialCollector()
+    for row in bandit_mech.pair_collision_integrals:
+        for integrals in row:
+            for name in ("q_11", "q_22", "a_star", "b_star"):
+                collector(getattr(integrals, name))
+    exponentials = list(collector.found)
+    table = {
+        expr: p.Variable("reduced_collision_integrals")[index]
+        for index, expr in enumerate(exponentials)
+    }
+    return exponentials, _ExponentialSubstitutor(table)
 
 # }}}
 
@@ -693,7 +748,22 @@ struct ${name}
 <%
     transport = bandit_mech.mixture_transport
     heavy = bandit_mech.heavy_temperature
+    omegas, hoist = reduced_collision_integrals(bandit_mech)
+    num_omegas = len(omegas)
 %>
+    // The reduced collision integrals Omega(l,s)* of the species pairs,
+    // which every transport function below reads once.
+    PYRO_HOST_DEVICE
+    static PYRO_ARRAY<ScalarT, ${num_omegas}> get_reduced_collision_integrals(
+        TemperatureT const &temperature)
+    {
+        PYRO_ARRAY<ScalarT, ${num_omegas}> reduced_collision_integrals;
+        %for index, expr in enumerate(omegas):
+        reduced_collision_integrals[${index}] = ${cgm(expr)};
+        %endfor
+        return reduced_collision_integrals;
+    }
+
     PYRO_HOST_DEVICE
     static SpeciesT get_transport_mole_fractions(SpeciesT const &mass_fractions)
     {
@@ -733,10 +803,12 @@ struct ${name}
     static Species2T get_species_binary_mass_diffusivities(
         TemperatureT const &temperature)
     {
+        const auto reduced_collision_integrals =
+            get_reduced_collision_integrals(temperature);
         Species2T binary_diffusivities;
         %for i, row in enumerate(transport.inverse_number_density_diffusivities):
         %for j, expr in enumerate(row):
-        binary_diffusivities[${i}][${j}] = ${cgm(boltzmann * heavy / expr)};
+        binary_diffusivities[${i}][${j}] = ${cgm(hoist(boltzmann * heavy / expr))};
         %endfor
         %endfor
         return binary_diffusivities;
@@ -750,9 +822,11 @@ struct ${name}
         const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
         const ScalarT number_density =
             pressure / (${float_to_cpp(boltzmann)} * ${cgm(heavy)});
+        const auto reduced_collision_integrals =
+            get_reduced_collision_integrals(temperature);
         SpeciesT diffusivities;
         %for i, expr in enumerate(transport.number_density_effective_diffusivities):
-        diffusivities[${i}] = (${cgm(expr)}) / number_density;
+        diffusivities[${i}] = (${cgm(hoist(expr))}) / number_density;
         %endfor
         return diffusivities;
     }
@@ -760,9 +834,11 @@ struct ${name}
     PYRO_HOST_DEVICE
     static SpeciesT get_species_viscosities(TemperatureT const &temperature)
     {
+        const auto reduced_collision_integrals =
+            get_reduced_collision_integrals(temperature);
         SpeciesT viscosities;
         %for i, expr in enumerate(transport.species_viscosities):
-        viscosities[${i}] = ${cgm(expr)};
+        viscosities[${i}] = ${cgm(hoist(expr))};
         %endfor
         return viscosities;
     }
@@ -772,10 +848,12 @@ struct ${name}
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
         const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
+        const auto reduced_collision_integrals =
+            get_reduced_collision_integrals(temperature);
         Species2T matrix;
         %for i, row in enumerate(transport.viscosity_matrix):
         %for j, expr in enumerate(row):
-        matrix[${i}][${j}] = ${cgm(expr)};
+        matrix[${i}][${j}] = ${cgm(hoist(expr))};
         %endfor
         %endfor
         const SpeciesT solution = solve_transport_system(matrix, mole_fractions);
@@ -791,16 +869,18 @@ struct ${name}
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
         const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
+        const auto reduced_collision_integrals =
+            get_reduced_collision_integrals(temperature);
         Species2T matrix;
         %for i, row in enumerate(transport.conductivity_matrix):
         %for j, expr in enumerate(row):
-        matrix[${i}][${j}] = ${cgm(expr)};
+        matrix[${i}][${j}] = ${cgm(hoist(expr))};
         %endfor
         %endfor
         const SpeciesT solution = solve_transport_system(matrix, mole_fractions);
         TemperaturesT conductivities;
         %for k, expr in enumerate(transport.internal_conductivities):
-        conductivities[${k}] = ${cgm(expr)};
+        conductivities[${k}] = ${cgm(hoist(expr))};
         %endfor
         %for i in range(bandit_mech.num_species):
         conductivities[0] += mole_fractions[${i}] * solution[${i}];
@@ -873,6 +953,7 @@ class CppBanditCodeGenerator(CodeGenerator):
             boltzmann=transport_boltzmann,
             temperature_type=temperature_type,
             temperature_leading_term=temperature_leading_term,
+            reduced_collision_integrals=reduced_collision_integrals,
         ).strip() + "\n"
 
 

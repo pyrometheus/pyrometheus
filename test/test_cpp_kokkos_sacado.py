@@ -97,6 +97,24 @@ def test_function_bodies_read_no_host_constants(mech):
             constant
 
 
+def test_transport_evaluates_each_collision_integral_once(mech):
+    """The fits of the reduced collision integrals sit in one function;
+    the transport functions read its result instead of repeating the fits
+    in every matrix entry (which made Sacado builds slow)."""
+    header = CppBanditCodeGenerator.generate("hoisted", mech)
+    if "get_mixture_viscosity" not in header:
+        pytest.skip("this mechanism generates no transport")
+    for name in ("get_species_binary_mass_diffusivities",
+                 "get_species_effective_diffusivities",
+                 "get_species_viscosities", "get_mixture_viscosity",
+                 "get_mixture_thermal_conductivities"):
+        start = header.index(f" {name}(")
+        body = header[start:header.index("\n    }\n", start)]
+        assert "get_reduced_collision_integrals(temperature)" in body, name
+        assert "exp(" not in body.replace(
+            "get_reduced_collision_integrals", ""), name
+
+
 def test_per_cell_arrays_are_the_array_hook(mech):
     header = CppBanditCodeGenerator.generate("array_hook", mech)
     assert "#ifndef PYRO_ARRAY\n#define PYRO_ARRAY std::array\n#endif" in header
