@@ -8,8 +8,9 @@
 //         rates, density, temperature, mass_fractions);
 //
 // Each argument is a view or a plain scalar, which is broadcast to every
-// cell. A std::array parameter reads from a view with one more rank (and
-// a std::array of std::array from one with two more); a scalar parameter
+// cell. An array parameter (std::array or Kokkos::Array, whichever
+// PYRO_ARRAY names) reads from a view with one more rank (and an array of
+// arrays from one with two more); a scalar parameter
 // from a rank-1 view. The first extent of every view is the cell index.
 //
 // Include this header before the generated one, or define
@@ -38,6 +39,10 @@ struct is_std_array : std::false_type {};
 template <class T, std::size_t N>
 struct is_std_array<std::array<T, N>> : std::true_type {};
 
+// Generated code built with PYRO_ARRAY = Kokkos::Array.
+template <class T, std::size_t N>
+struct is_std_array<Kokkos::Array<T, N>> : std::true_type {};
+
 template <class T>
 inline constexpr bool is_std_array_v = is_std_array<T>::value;
 
@@ -49,6 +54,12 @@ struct view_data { using type = T *; };
 
 template <class T, std::size_t N>
 struct view_data<std::array<T, N>>
+{
+    using type = typename view_data<T>::type[N];
+};
+
+template <class T, std::size_t N>
+struct view_data<Kokkos::Array<T, N>>
 {
     using type = typename view_data<T>::type[N];
 };

@@ -163,6 +163,15 @@ header_tpl = Template("""
 #endif
 #endif
 
+// The fixed-size array type of the per-cell quantities: std::array unless
+// PYRO_ARRAY names another template of the same shape, <element type,
+// size>, before this header is included. Kokkos::Array, for example, has
+// device member functions; std::array's are constexpr host functions,
+// which nvcc calls from device code only with --expt-relaxed-constexpr.
+#ifndef PYRO_ARRAY
+#define PYRO_ARRAY std::array
+#endif
+
 namespace pyro {
 
 using std::exp;
@@ -177,10 +186,10 @@ struct ${name}
     static constexpr int num_reactions = ${bandit_mech.num_reactions};
     static constexpr int num_temperatures = ${bandit_mech.num_temp};
 
-    using SpeciesT = std::array<ScalarT, num_species>;
-    using Species2T = std::array<SpeciesT, num_species>;
-    using ReactionsT = std::array<ScalarT, num_reactions>;
-    using TemperaturesT = std::array<ScalarT, num_temperatures>;
+    using SpeciesT = PYRO_ARRAY<ScalarT, num_species>;
+    using Species2T = PYRO_ARRAY<SpeciesT, num_species>;
+    using ReactionsT = PYRO_ARRAY<ScalarT, num_reactions>;
+    using TemperaturesT = PYRO_ARRAY<ScalarT, num_temperatures>;
     using TemperatureT = ${temperature_type(bandit_mech)};
 
     static constexpr double one_atm =
@@ -417,7 +426,7 @@ struct ${name}
 
     %if bandit_mech.has_falloff_reactions():
 <% num_falloff = len(bandit_mech.falloff_reactions) %>
-    using FalloffT = std::array<ScalarT, ${num_falloff}>;
+    using FalloffT = PYRO_ARRAY<ScalarT, ${num_falloff}>;
 
     PYRO_HOST_DEVICE
     static FalloffT get_falloff_rates(
@@ -519,7 +528,8 @@ struct ${name}
 
     %if opts.compute_jacobian:
 <% num_variables = 1 + bandit_mech.num_temp + bandit_mech.num_species %>
-    using JacobianT = std::array<std::array<ScalarT, ${num_variables}>, num_species>;
+    using JacobianT =
+        PYRO_ARRAY<PYRO_ARRAY<ScalarT, ${num_variables}>, num_species>;
 
     // jacobian[i][j] = d omega[i] / d x[j], with x = [density,
     // temperature[0..num_temperatures), mass_fractions[0..num_species)].
@@ -566,10 +576,10 @@ struct ${name}
     }
 
     PYRO_HOST_DEVICE
-    static std::array<ScalarT, ${num_vt}> get_pressure_relaxation_times(
+    static PYRO_ARRAY<ScalarT, ${num_vt}> get_pressure_relaxation_times(
         TemperatureT const &temperature)
     {
-        std::array<ScalarT, ${num_vt}> relaxation_times;
+        PYRO_ARRAY<ScalarT, ${num_vt}> relaxation_times;
         %for i, expr in enumerate(bandit_mech.pressure_relaxation_time_exprs):
         relaxation_times[${i}] = ${cgm(expr)};
         %endfor
