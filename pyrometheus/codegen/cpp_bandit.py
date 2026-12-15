@@ -906,7 +906,9 @@ struct ${name}
     // AD scalars only: the rebuilt value does not follow Th, so a caller
     // that takes finite differences in double must look the integrals up
     // again at the perturbed temperature. A temperature that is not finite
-    // adds nothing (inf - inf would be NaN), and its slopes are zero.
+    // adds nothing (inf - inf would be NaN), and its slopes are zero. This
+    // guard needs IEEE semantics: a build with -ffast-math, -Ofast or
+    // -ffinite-math-only must not pass inf (nvcc --use_fast_math keeps it).
     PYRO_HOST_DEVICE
     static CollisionIntegralsT collision_integrals_from_values_and_slopes(
         TemperatureT const &temperature, CollisionValuesT const &values,

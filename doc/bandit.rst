@@ -155,7 +155,11 @@ that keeps the integrals between kernels gets the same derivatives as
 the lookup. It serves automatic-differentiation scalars only: the
 rebuilt value does not follow the temperature, so a caller that takes
 finite differences in double looks the integrals up again at the
-perturbed temperature. Slopes exist only with a table, whose lookup is
+perturbed temperature. A temperature that is not finite adds no offset,
+so the rebuilt integrals stay finite at an infinite temperature. This
+guard needs IEEE semantics: a build with -ffast-math, -Ofast or
+-ffinite-math-only must not pass inf (nvcc --use_fast_math keeps it).
+Slopes exist only with a table, whose lookup is
 piecewise linear. With the fits, an automatic-differentiation scalar
 through ``get_collision_integrals`` gives the derivative.
 
