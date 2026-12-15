@@ -1311,6 +1311,16 @@ class FortranBanditCodeGenerator(CodeGenerator):
 #define GPU_ROUTINE(name) ! name
 """
 
+        # TODO: the collision-integral table, get_collision_integrals and
+        # the *_from_collision_integrals functions are generated for Python
+        # and C++ only.
+        if (bandit_mech.has_transport()
+                and bandit_mech.collision_integral_table is not None):
+            raise NotImplementedError(
+                "collision-integral tables are not supported for Fortran "
+                "code generation"
+            )
+
         if opts.compute_jacobian:
             bandit_mech.make_species_production_rate_jacobian()
 

@@ -23,6 +23,7 @@ from pyrometheus.bandit.chem_expr.transport import (
 )
 
 from . import CodeGenerator, CodeGenerationOptions
+from .python_bandit import collision_table
 
 
 file_extension = "hpp"
@@ -148,6 +149,9 @@ header_tpl = Template("""
 #include <cmath>
 #include <stdexcept>
 #include <string>
+%if collision_table is not None:
+#include <type_traits>
+%endif
 
 // Marks the functions that can run on a device. Empty for a host compiler,
 // so existing users of the header are unaffected; define it before
@@ -717,6 +721,7 @@ struct ${name}
         return solution;
     }
 <%
+    table = collision_table
     pairs = collision_integral_pairs(bandit_mech.num_species)
     num_kinds = len(collision_integral_kinds)
     fit_expressions = [
@@ -724,6 +729,19 @@ struct ${name}
          for pair in pairs]
         for kind in collision_integral_kinds
     ]
+    if table is not None:
+        minimum = float_to_cpp(table.minimum_temperature)
+        maximum = float_to_cpp(table.maximum_temperature)
+        step = float_to_cpp(table.temperature_step)
+        inverse_step = float_to_cpp(1.0 / table.temperature_step)
+        num_nodes = table.num_nodes
+        last_node = float_to_cpp(num_nodes - 1)
+        node_size = num_kinds * len(pairs)
+        table_range = "%g K to %g K every %g K" % (
+            table.minimum_temperature, table.maximum_temperature,
+            table.temperature_step)
+        table_shape = "%d nodes x %d kinds x %d pairs" % (
+            num_nodes, num_kinds, len(pairs))
 %>
     // Collision integrals [kind][pair]: kinds Q11 [m^2], Q22 [m^2] and B*,
     // pairs (i, j), j >= i, row by row.
@@ -731,6 +749,7 @@ struct ${name}
     using CollisionIntegralsT =
         std::array<std::array<ScalarT, num_collision_pairs>, ${num_kinds}>;
 
+    %if table is None:
     PYRO_HOST_DEVICE
     static CollisionIntegralsT get_collision_integrals(
         TemperatureT const &temperature)
@@ -743,11 +762,85 @@ struct ${name}
         %endfor
         return collision_integrals;
     }
+    %else:
+    // Collision integrals at the table nodes, ${table_range},
+    // [node][kind][pair]. A function-local constant array: one copy in
+    // device memory per translation unit that uses it in device code, and no
+    // copy step at start-up.
+    PYRO_HOST_DEVICE
+    static const double *collision_integral_values()
+    {
+        static constexpr double values[] = {
+            %for node in bandit_mech.collision_integral_values:
+            ${", ".join(float_to_cpp(v) for v in node.ravel())},
+            %endfor
+        };
+        static_assert(
+            sizeof(values) == ${num_nodes * node_size} * sizeof(double),
+            "${table_shape}");
+        return values;
+    }
+
+    // The value of a scalar, or of an automatic-differentiation scalar
+    // that provides val(), to find the table node.
+    template <typename T>
+    PYRO_HOST_DEVICE
+    static double collision_table_value(T const &x)
+    {
+        if constexpr (std::is_arithmetic_v<T>)
+            return x;
+        else
+            return collision_table_value(x.val());
+    }
+
+    // Plato's lookup (coll_int, transport_coll_int_neut.F90) in its
+    // operation order: the heavy temperature clamped to the table range,
+    // the left node, and linear interpolation. A clamped temperature has
+    // zero derivative, and inside the range the derivative is the slope of
+    // the node interval. A NaN temperature takes node 0 and gives NaN
+    // through the interpolation weight.
+    PYRO_HOST_DEVICE
+    static CollisionIntegralsT get_collision_integrals(
+        TemperatureT const &temperature)
+    {
+        const ScalarT heavy = ${cgm(bandit_mech.heavy_temperature)};
+        ScalarT clamped = heavy;
+        if (collision_table_value(heavy) < ${minimum})
+            clamped = ScalarT(${minimum});
+        if (collision_table_value(heavy) > ${maximum})
+            clamped = ScalarT(${maximum});
+        const double position =
+            (collision_table_value(clamped) - ${minimum}) * ${inverse_step};
+        const int left = static_cast<int>(
+            position >= 0.0
+                ? (position <= ${last_node} ? position : ${last_node})
+                : 0.0);
+        const int right = left + 1 < ${num_nodes} ? left + 1 : ${num_nodes - 1};
+        const ScalarT weight =
+            (clamped - (${minimum} + static_cast<double>(left) * ${step}))
+            * ${inverse_step};
+        const double *lower = collision_integral_values() + left * ${node_size};
+        const double *upper = collision_integral_values() + right * ${node_size};
+        CollisionIntegralsT collision_integrals;
+        for (int kind = 0; kind < ${num_kinds}; ++kind) {
+            for (int pair = 0; pair < num_collision_pairs; ++pair) {
+                const int entry = kind * num_collision_pairs + pair;
+                collision_integrals[kind][pair] =
+                    lower[entry] + (upper[entry] - lower[entry]) * weight;
+            }
+        }
+        return collision_integrals;
+    }
+    %endif
 
     PYRO_HOST_DEVICE
     static Species2T get_species_binary_mass_diffusivities(
         TemperatureT const &temperature)
     {
+        %if table is not None:
+        const CollisionIntegralsT collision_integrals =
+            get_collision_integrals(temperature);
+        %endif
         Species2T binary_diffusivities;
         %for i, row in enumerate(transport.inverse_number_density_diffusivities):
         %for j, expr in enumerate(row):
@@ -762,6 +855,10 @@ struct ${name}
         ScalarT pressure, TemperatureT const &temperature,
         SpeciesT const &mass_fractions)
     {
+        %if table is not None:
+        const CollisionIntegralsT collision_integrals =
+            get_collision_integrals(temperature);
+        %endif
         const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
         const ScalarT number_density =
             pressure / (${float_to_cpp(boltzmann)} * ${cgm(heavy)});
@@ -830,6 +927,10 @@ struct ${name}
     PYRO_HOST_DEVICE
     static SpeciesT get_species_viscosities(TemperatureT const &temperature)
     {
+        %if table is not None:
+        const CollisionIntegralsT collision_integrals =
+            get_collision_integrals(temperature);
+        %endif
         SpeciesT viscosities;
         %for i, expr in enumerate(transport.species_viscosities):
         viscosities[${i}] = ${cgm(expr)};
@@ -841,6 +942,10 @@ struct ${name}
     static ScalarT get_mixture_viscosity(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
+        %if table is not None:
+        const CollisionIntegralsT collision_integrals =
+            get_collision_integrals(temperature);
+        %endif
         const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
         Species2T matrix;
         %for i, row in enumerate(transport.viscosity_matrix):
@@ -860,6 +965,10 @@ struct ${name}
     static TemperaturesT get_mixture_thermal_conductivities(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
     {
+        %if table is not None:
+        const CollisionIntegralsT collision_integrals =
+            get_collision_integrals(temperature);
+        %endif
         const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
         Species2T matrix;
         %for i, row in enumerate(transport.conductivity_matrix):
@@ -996,6 +1105,7 @@ class CppBanditCodeGenerator(CodeGenerator):
             str_np=str_np,
             float_to_cpp=float_to_cpp,
             boltzmann=transport_boltzmann,
+            collision_table=collision_table(bandit_mech),
             collision_integral_kinds=collision_integral_kinds,
             collision_integral_pairs=collision_integral_pairs,
             temperature_type=temperature_type,

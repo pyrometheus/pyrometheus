@@ -66,6 +66,24 @@ def str_np(ary):
     return "np.array(%s)" % str_np_inner(ary)
 
 
+def collision_table(bandit_mech):
+    """:returns: The collision-integral table that generated transport
+    looks up, or *None* if it evaluates the fits or has no transport.
+    """
+    if not bandit_mech.has_transport():
+        return None
+    return bandit_mech.collision_integral_table
+
+
+def str_nested(ary):
+    """:returns: *ary* as a nested Python list literal of round-trip
+    floats.
+    """
+    if np.ndim(ary) == 0:
+        return repr(float(ary))
+    return "[%s]" % ", ".join(str_nested(entry) for entry in ary)
+
+
 def temperature_leading_term(bandit_mech):
     """Return the temperature that scales mixture-averaged enthalpy and
     energy: the translational temperature for multi-temperature
@@ -97,6 +115,15 @@ class Thermochemistry:
         self.species_names = ${bandit_mech.species_names}
         self.species_indices = ${dict([[bandit_mech.species_name(i), i]
                                        for i in range(bandit_mech.num_species)])}
+        %if collision_table is not None:
+        # Collision integrals at the table nodes, written [node][kind][pair]
+        # and held [kind][pair][node].
+        self._collision_integral_values = pyro_np.asarray(np.moveaxis(np.array([
+            %for node in bandit_mech.collision_integral_values:
+            ${str_nested(node)},
+            %endfor
+        ]), 0, -1))
+        %endif
 
     def _pyro_zeros_like(self, argument):
         return 0 * argument
@@ -447,12 +474,19 @@ class Thermochemistry:
         )
         return shifted / self.pyro_np.sum(shifted, axis=0)
 <%
+    table = collision_table
     fit_expressions = [
         [getattr(bandit_mech.pair_collision_integral_fits[pair], kind)
          for pair in collision_integral_pairs(bandit_mech.num_species)]
         for kind in collision_integral_kinds
     ]
+    if table is not None:
+        minimum = repr(float(table.minimum_temperature))
+        step = repr(float(table.temperature_step))
+        inverse_step = repr(1.0 / table.temperature_step)
+        last_node = table.num_nodes - 1
 %>
+    %if table is None:
     def get_collision_integrals(self, temperature):
         return self._pyro_make_array([
             %for row in fit_expressions:
@@ -463,8 +497,31 @@ class Thermochemistry:
             ]),
             %endfor
         ])
+    %else:
+    def get_collision_integrals(self, temperature):
+        # Plato's lookup (coll_int, transport_coll_int_neut.F90) in its
+        # operation order: the heavy temperature clamped to the table range,
+        # the left node, and linear interpolation. A NaN temperature takes
+        # node 0 and gives NaN through the interpolation weight.
+        clamped = self.pyro_np.minimum(
+            self.pyro_np.maximum(${cgm(bandit_mech.heavy_temperature)}, ${minimum}),
+            ${repr(float(table.maximum_temperature))})
+        position = (clamped - ${minimum}) * ${inverse_step}
+        left = self.pyro_np.where(
+            position >= 0.0,
+            self.pyro_np.where(position <= ${last_node}, position, ${last_node}),
+            0.0).astype(np.int64)
+        right = self.pyro_np.minimum(left + 1, ${last_node})
+        weight = (clamped - (${minimum} + left * ${step})) * ${inverse_step}
+        lower = self._collision_integral_values[..., left]
+        upper = self._collision_integral_values[..., right]
+        return lower + (upper - lower) * weight
+    %endif
 
     def get_species_binary_mass_diffusivities(self, temperature):
+        %if table is not None:
+        collision_integrals = self.get_collision_integrals(temperature)
+        %endif
         return self._pyro_make_array([
             %for row in transport.inverse_number_density_diffusivities:
             self._pyro_make_array([
@@ -477,6 +534,9 @@ class Thermochemistry:
 
     def get_species_effective_diffusivities(
             self, pressure, temperature, mass_fractions):
+        %if table is not None:
+        collision_integrals = self.get_collision_integrals(temperature)
+        %endif
         mole_fractions = self._get_transport_mole_fractions(mass_fractions)
         number_density = pressure / (
             ${repr(boltzmann)} * ${cgm(bandit_mech.heavy_temperature)})
@@ -538,6 +598,9 @@ class Thermochemistry:
             mole_fraction_gradients)
 
     def get_species_viscosities(self, temperature):
+        %if table is not None:
+        collision_integrals = self.get_collision_integrals(temperature)
+        %endif
         return self._pyro_make_array([
             %for expr in transport.species_viscosities:
             ${cgm(expr)},
@@ -545,6 +608,9 @@ class Thermochemistry:
         ])
 
     def get_mixture_viscosity(self, temperature, mass_fractions):
+        %if table is not None:
+        collision_integrals = self.get_collision_integrals(temperature)
+        %endif
         mole_fractions = self._get_transport_mole_fractions(mass_fractions)
         solution = self._pyro_linear_solve([
             %for row in transport.viscosity_matrix:
@@ -562,6 +628,9 @@ class Thermochemistry:
         )
 
     def get_mixture_thermal_conductivities(self, temperature, mass_fractions):
+        %if table is not None:
+        collision_integrals = self.get_collision_integrals(temperature)
+        %endif
         mole_fractions = self._get_transport_mole_fractions(mass_fractions)
         solution = self._pyro_linear_solve([
             %for row in transport.conductivity_matrix:
@@ -680,8 +749,10 @@ class PythonBanditCodeGenerator(CodeGenerator):
             str_np=str_np,
             temperature_leading_term=temperature_leading_term,
             boltzmann=transport_boltzmann,
+            collision_table=collision_table(bandit_mech),
             collision_integral_kinds=collision_integral_kinds,
             collision_integral_pairs=collision_integral_pairs,
+            str_nested=str_nested,
             cgm=CodeGenerationMapper(),
             rate_temperature=bandit_mech.rate_temperature_name,
             Variable=p.Variable,

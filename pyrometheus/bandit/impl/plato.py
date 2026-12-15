@@ -17,6 +17,10 @@ from pyrometheus.bandit.chem_expr.transport import (
     LaricchiutaParameters,
     PairCollisionIntegrals,
 )
+from pyrometheus.bandit.collision_integral_table import (
+    CollisionIntegralTable,
+    laricchiuta_entry_error_counts,
+)
 from pyrometheus.bandit.chem_expr.thermo import (
     PolynomialParameters,
     SpeciesNASAThermo,
@@ -150,6 +154,16 @@ class PlatoMechanism(BaseMechanism):
         it, so unless it is passed it is read from the mixture file in the
         database, and is otherwise Plato's ``TMIN_RATE_DEF``
         (utils_constants.F90).
+
+    .. attribute:: collision_integral_table
+
+        A :class:`.CollisionIntegralTable` whose nodes hold the collision
+        integrals that generated transport looks up and interpolates
+        linearly, as Plato's ``coll_int`` (transport_coll_int_neut.F90), or
+        *None* to evaluate the fits at the actual temperature. Passing
+        *True* takes the range and step Plato reports
+        (``collision_integral_table_range``), so that the transport matches
+        Plato's to round-off at every temperature.
     """
 
     def __init__(self,
@@ -160,7 +174,8 @@ class PlatoMechanism(BaseMechanism):
                  pyro_np=np,
                  hardcode_params=True,
                  clamp_thermo_to_fit_range=True,
-                 rate_temperature_floor=None):
+                 rate_temperature_floor=None,
+                 collision_integral_table=None):
         self.hardcode_params = hardcode_params
         self.clamp_thermo_to_fit_range = clamp_thermo_to_fit_range
         if rate_temperature_floor is None:
@@ -176,7 +191,21 @@ class PlatoMechanism(BaseMechanism):
             self.mole_fraction_tolerance = self.namespace.__getattr__(
                 "mole_fraction_tolerance"
             )()
-            self.make_transport()
+            if collision_integral_table is True:
+                collision_integral_table = CollisionIntegralTable(
+                    *self.namespace.__getattr__(
+                        "collision_integral_table_range")()
+                )
+            self.collision_integral_table = collision_integral_table or None
+            self.collision_integral_entry_error_counts = (
+                laricchiuta_entry_error_counts)
+            try:
+                self.make_transport()
+            except ValueError:
+                # A refused table must not leave Plato's one live
+                # instance per process open.
+                self.finalize()
+                raise
 
     def finalize(self):
         self.namespace.finalize()
