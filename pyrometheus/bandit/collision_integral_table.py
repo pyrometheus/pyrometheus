@@ -25,6 +25,8 @@ cannot pass unnoticed.
 .. autodata:: laricchiuta_entry_error_counts
 .. autodata:: laricchiuta_count_mixture
 .. autodata:: laricchiuta_count_table
+.. autodata:: laricchiuta_count_parameters
+.. autofunction:: laricchiuta_parameter_fingerprint
 """
 
 from dataclasses import dataclass
@@ -49,6 +51,26 @@ unit_roundoff = 2.0 ** -53
 # another table or a change of the fit form need a new count.
 laricchiuta_entry_error_counts = (60.0, 60.0, 440.0)
 laricchiuta_count_mixture = "air5"
+# laricchiuta_parameter_fingerprint of the air5 pairs that were counted.
+laricchiuta_count_parameters = (
+    "232c90f7df2b3c1dee9c5014d8a233d9a7e82607cf301df065af6b7c10369b17")
+
+
+def laricchiuta_parameter_fingerprint(parameters):
+    """:arg parameters: The Laricchiuta parameters of every pair, in the
+        order of :func:`collision_integral_pairs`, as ``(well_depth,
+        sigma_squared, coefficients)``.
+    :returns: A SHA-256 hex digest of their round-trip decimal forms, which
+        changes with any parameter.
+    """
+    import hashlib
+    import json
+    data = [
+        [repr(float(well_depth)), repr(float(sigma_squared)),
+         [repr(float(c)) for c in np.ravel(coefficients)]]
+        for well_depth, sigma_squared, coefficients in parameters
+    ]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
 
 @dataclass(frozen=True)

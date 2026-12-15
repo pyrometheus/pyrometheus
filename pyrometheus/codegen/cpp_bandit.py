@@ -902,14 +902,20 @@ struct ${name}
     // Collision integrals as ScalarT from stored double values and slopes:
     // value + slope (Th - value of Th). The value is the stored value
     // exactly, and in an automatic-differentiation scalar the derivative is
-    // the slope times that of Th, as get_collision_integrals gives it.
+    // the slope times that of Th, as get_collision_integrals gives it. For
+    // AD scalars only: the rebuilt value does not follow Th, so a caller
+    // that takes finite differences in double must look the integrals up
+    // again at the perturbed temperature. A temperature that is not finite
+    // adds nothing (inf - inf would be NaN), and its slopes are zero.
     PYRO_HOST_DEVICE
     static CollisionIntegralsT collision_integrals_from_values_and_slopes(
         TemperatureT const &temperature, CollisionValuesT const &values,
         CollisionValuesT const &slopes)
     {
         const ScalarT heavy = ${cgm(bandit_mech.heavy_temperature)};
-        const ScalarT offset = heavy - collision_table_value(heavy);
+        const double value = collision_table_value(heavy);
+        const ScalarT offset =
+            value - value == 0.0 ? ScalarT(heavy - value) : ScalarT(0.0);
         CollisionIntegralsT collision_integrals;
         for (int kind = 0; kind < ${num_kinds}; ++kind)
             for (int pair = 0; pair < num_collision_pairs; ++pair)
@@ -1078,7 +1084,10 @@ struct ${name}
     // the same integrals they give what the functions without the suffix
     // give. They compute each symmetric matrix entry once, and their
     // conditionals convert both arms to ScalarT, so that they compile with
-    // automatic-differentiation scalars.
+    // automatic-differentiation scalars. The one-call
+    // get_mixture_thermal_conductivities keeps its conditionals as they
+    // are and does not compile with Sacado's Fad: AD callers use the form
+    // below.
     PYRO_HOST_DEVICE
     static Species2T get_species_binary_mass_diffusivities_from_collision_integrals(
         TemperatureT const &temperature,

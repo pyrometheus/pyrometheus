@@ -615,7 +615,11 @@ class BaseMechanism:
         table = self.collision_integral_table
         fits = self.pair_collision_integral_fits
         if isinstance(self.collision_integral_entry_error_counts, str):
-            assert self.collision_integral_entry_error_counts == "compute"
+            if self.collision_integral_entry_error_counts != "compute":
+                raise ValueError(
+                    "collision_integral_entry_error_counts must be counts "
+                    'per kind or "compute", got '
+                    f"{self.collision_integral_entry_error_counts!r}")
             self.collision_integral_entry_error_counts = tuple(
                 entry_error_counts(table, fits, self.heavy_temperature))
         self.collision_integral_values = tabulate(

@@ -64,6 +64,7 @@ driver_tpl = """
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <string>
 #include <type_traits>
 
 using fad_t = Sacado::Fad::SFad<double, 1>;
@@ -78,7 +79,7 @@ struct evaluate
     static constexpr int num_temp = mech_t::num_temperatures;
     static constexpr int num_pairs = mech_t::num_collision_pairs;
     static constexpr int num_values =
-        6 * num_pairs + 3 + 3 * num_species * num_species + 2 * num_temp;
+        9 * num_pairs + 3 + 3 * num_species * num_species + 2 * num_temp;
     Kokkos::View<double**> state;
     out_t out;
 
@@ -126,6 +127,7 @@ struct evaluate
         int k = 0;
         store_all(cell, k, integrals);
         store_all(cell, k, slopes);
+        store_all(cell, k, rebuilt);
         store(cell, k, mech_t::get_mixture_viscosity(temperature, mass_fractions));
         store(cell, k, mech_t::get_mixture_viscosity_from_collision_integrals(
             temperature, mass_fractions, integrals));
@@ -161,9 +163,13 @@ int main(int argc, char **argv)
         in >> num_cells >> num_state;
         Kokkos::View<double**> state("state", num_cells, num_state);
         auto host = Kokkos::create_mirror_view(state);
+        // std::stod reads inf, which operator>> does not.
+        std::string token;
         for (int c = 0; c < num_cells; ++c)
-            for (int j = 0; j < num_state; ++j)
-                in >> host(c, j);
+            for (int j = 0; j < num_state; ++j) {{
+                in >> token;
+                host(c, j) = std::stod(token);
+            }}
         Kokkos::deep_copy(state, host);
         constexpr int num_values = evaluate<double>::num_values;
         out_t values("values", num_cells, num_values);
@@ -191,8 +197,9 @@ int main(int argc, char **argv)
 """
 
 # Heavy temperatures between table nodes, 10 K above a node, below and
-# above the table, where the lookup is clamped, and at its last node.
-heavy_temperatures = [325.0, 1010.0, 9255.0, 150.0, 1.5e5, 100200.0]
+# above the table, where the lookup is clamped, at its last node, and an
+# infinite temperature, which the rebuilt integrals must survive.
+heavy_temperatures = [325.0, 1010.0, 9255.0, 150.0, 1.5e5, 100200.0, np.inf]
 
 
 @pytest.fixture(scope="module", params=cases, ids=lambda spec: spec.label)
@@ -295,10 +302,10 @@ def test_sacado_collision_integrals_and_input_forms(mech, tmp_path):
     lines = result.stdout.splitlines()
 
     num_integrals, num_matrix = 3 * num_pairs, num_species ** 2
-    (integrals, slopes, viscosity, viscosity_from, viscosity_rebuilt,
+    (integrals, slopes, rebuilt, viscosity, viscosity_from, viscosity_rebuilt,
      diffusivities, diffusivities_from, diffusivities_rebuilt,
      conductivities, conductivities_rebuilt) = blocks([
-         num_integrals, num_integrals, 1, 1, 1,
+         num_integrals, num_integrals, num_integrals, 1, 1, 1,
          num_matrix, num_matrix, num_matrix, num_temp, num_temp])
     for cell, row in enumerate(rows):
         heavy = row[0]
@@ -306,6 +313,21 @@ def test_sacado_collision_integrals_and_input_forms(mech, tmp_path):
         doubles = np.array(lines[2 * cell].split(), dtype=float)
         fads = np.array(lines[2 * cell + 1].split(), dtype=float).reshape(-1, 2)
         message = f"cell {cell}, T = {heavy} K"
+        # The rebuilt integrals equal the looked-up ones, also at an infinite
+        # temperature (the last node, zero derivative). The derivatives are
+        # equal exactly, the values to the rounding of the multiply-add
+        # that the compiler may contract differently in double and in Fad.
+        np.testing.assert_allclose(fads[rebuilt, 0], fads[integrals, 0],
+                                   rtol=4e-16, atol=0, err_msg=message)
+        np.testing.assert_array_equal(fads[rebuilt, 1], fads[integrals, 1],
+                                      err_msg=message)
+        if not np.isfinite(heavy):
+            np.testing.assert_array_equal(
+                fads[rebuilt, 0],
+                np.ravel(mech.collision_integral_values[-1]), err_msg=message)
+            np.testing.assert_array_equal(fads[rebuilt, 1], 0.0,
+                                          err_msg=message)
+            continue
 
         np.testing.assert_allclose(
             doubles[integrals],

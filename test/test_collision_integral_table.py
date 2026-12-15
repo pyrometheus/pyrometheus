@@ -188,3 +188,27 @@ def test_literals_in_the_counts():
     _, large = _interval_rounding(1e23 * temperature, interval, unit)
     assert small == 2 * unit * 4
     assert large > 2 * unit * mpmath.mpf(10) ** 23
+
+
+class PerturbedParameterMechanism(PlatoMechanism or object):
+    """air5 with the well depth of one pair changed in its 13th digit."""
+
+    def _laricchiuta_parameters(self, species_index, partner_index):
+        well_depth, sigma_squared, coefficients = (
+            super()._laricchiuta_parameters(species_index, partner_index))
+        if (species_index, partner_index) == (0, 1):
+            well_depth = well_depth * (1 + 1e-12)
+        return well_depth, sigma_squared, coefficients
+
+
+def test_fixed_count_needs_its_pair_parameters():
+    with pytest.raises(ValueError, match="compute"):
+        PerturbedParameterMechanism("air5", "air5", "TTv", plato_db_path(),
+                                    collision_integral_table=True)
+
+
+def test_count_must_be_counts_or_compute():
+    with pytest.raises(ValueError, match="counts per kind"):
+        PlatoMechanism("air5", "air5", "TTv", plato_db_path(),
+                       collision_integral_table=short_table,
+                       collision_integral_entry_error_counts="count")

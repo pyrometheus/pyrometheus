@@ -16,12 +16,15 @@ from pyrometheus.bandit.chem_expr.kinetics import (
 from pyrometheus.bandit.chem_expr.transport import (
     LaricchiutaParameters,
     PairCollisionIntegrals,
+    collision_integral_pairs,
 )
 from pyrometheus.bandit.collision_integral_table import (
     CollisionIntegralTable,
     laricchiuta_count_mixture,
+    laricchiuta_count_parameters,
     laricchiuta_count_table,
     laricchiuta_entry_error_counts,
+    laricchiuta_parameter_fingerprint,
 )
 from pyrometheus.bandit.chem_expr.thermo import (
     PolynomialParameters,
@@ -225,8 +228,14 @@ class PlatoMechanism(BaseMechanism):
                 *self.namespace.__getattr__("collision_integral_table_range")()
             )
         self.collision_integral_table = table or None
+        # The fixed counts hold for the mixture, the pair parameters and
+        # the table they were counted on.
         if (counts is None and mixture == laricchiuta_count_mixture
-                and table == laricchiuta_count_table):
+                and table == laricchiuta_count_table
+                and laricchiuta_parameter_fingerprint(
+                    self._laricchiuta_parameters(i, j)
+                    for i, j in collision_integral_pairs(self.num_species))
+                == laricchiuta_count_parameters):
             counts = laricchiuta_entry_error_counts
         self.collision_integral_entry_error_counts = counts
 
@@ -883,11 +892,17 @@ class PlatoMechanism(BaseMechanism):
             for partner_index in range(species_index, self.num_species)
         )
 
-    def make_pair_collision_integrals(
-            self, species_index, partner_index) -> PairCollisionIntegrals:
-        well_depth, sigma_squared, coefficients = self.namespace.__getattr__(
+    def _laricchiuta_parameters(self, species_index, partner_index):
+        """:returns: Plato's ``(well_depth, sigma_squared, coefficients)``
+        of the pair."""
+        return self.namespace.__getattr__(
             "laricchiuta_parameters", species_index + 1, partner_index + 1
         )
+
+    def make_pair_collision_integrals(
+            self, species_index, partner_index) -> PairCollisionIntegrals:
+        well_depth, sigma_squared, coefficients = (
+            self._laricchiuta_parameters(species_index, partner_index))
         return PairCollisionIntegrals(
             parameters=LaricchiutaParameters(
                 well_depth=well_depth,

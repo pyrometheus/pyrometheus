@@ -152,7 +152,12 @@ C++, ``collision_integrals_from_values_and_slopes(temperature, values,
 slopes)`` rebuilds the integrals as ``ScalarT`` from stored ``double``
 values and slopes (value + slope (Th - value of Th)), so that a caller
 that keeps the integrals between kernels gets the same derivatives as
-the lookup.
+the lookup. It serves automatic-differentiation scalars only: the
+rebuilt value does not follow the temperature, so a caller that takes
+finite differences in double looks the integrals up again at the
+perturbed temperature. Slopes exist only with a table, whose lookup is
+piecewise linear. With the fits, an automatic-differentiation scalar
+through ``get_collision_integrals`` gives the derivative.
 
 The C++ lookup finds the node from the value of the temperature. An
 automatic-differentiation ``ScalarT`` must provide ``val()``, as
@@ -179,10 +184,12 @@ bound of the fit form. The bound counts the rounded operations of the
 fit, with interval enclosures of every intermediate on each table
 interval
 (:func:`~pyrometheus.bandit.collision_integral_table.entry_error_counts`).
-For the Laricchiuta fits of air5 on Plato's default table it is 60 u
+For the Laricchiuta fits of air5 on Plato's default table, with the
+pair parameters they were counted with (recorded as a SHA-256 digest of
+the parameters, ``laricchiuta_count_parameters``), it is 60 u
 for Q11 and Q22 and 440 u for B* (u = 2^-53), where the measured errors
-are 7.3 u, 5.7 u and 34 u. These counts hold for that mixture and table
-only. For any other the mechanism refuses a table unless
+are 7.3 u, 5.7 u and 34 u. These counts hold for that mixture, those
+parameters and that table only. For any other the mechanism refuses a table unless
 ``collision_integral_entry_error_counts`` is passed, or ``"compute"`` to
 count it when the table is built (minutes for a full table). A
 numerically less stable form of the same fits is refused. A change of
@@ -209,7 +216,11 @@ the suffix give: the same values with a table, and within 1e-14 with the
 fits, whose A* is formed from the reduced integrals. In C++ they compute
 each symmetric matrix entry once, and their conditionals convert both
 arms to ``ScalarT``, so that they compile with Sacado's Fad types, the
-thermal conductivities included.
+thermal conductivities included. The one-call
+``get_mixture_thermal_conductivities`` keeps its conditionals as
+generated before and does not compile with Fad: automatic-differentiation
+callers use the ``_from_collision_integrals`` form. Switching the
+one-call form changes the default generated C++ text and is left open.
 
 .. automodule:: pyrometheus.bandit.collision_integral_table
 
