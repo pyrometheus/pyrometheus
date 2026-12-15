@@ -19,6 +19,8 @@ from pyrometheus.bandit.chem_expr.transport import (
 )
 from pyrometheus.bandit.collision_integral_table import (
     CollisionIntegralTable,
+    laricchiuta_count_mixture,
+    laricchiuta_count_table,
     laricchiuta_entry_error_counts,
 )
 from pyrometheus.bandit.chem_expr.thermo import (
@@ -163,7 +165,17 @@ class PlatoMechanism(BaseMechanism):
         *None* to evaluate the fits at the actual temperature. Passing
         *True* takes the range and step Plato reports
         (``collision_integral_table_range``), so that the transport matches
-        Plato's to round-off at every temperature.
+        Plato's to round-off at every temperature. A mechanism without
+        generated transport refuses a table.
+
+    .. attribute:: collision_integral_entry_error_counts
+
+        The a priori rounding bound of the table entries per kind (Q11,
+        Q22, B*) in units of the unit roundoff. By default it is
+        :data:`.laricchiuta_entry_error_counts` for the mixture and table on
+        which it was counted, and a table is refused for any other mixture
+        or table unless the counts are passed, or ``"compute"`` is passed to
+        count them when the table is built.
     """
 
     def __init__(self,
@@ -175,7 +187,8 @@ class PlatoMechanism(BaseMechanism):
                  hardcode_params=True,
                  clamp_thermo_to_fit_range=True,
                  rate_temperature_floor=None,
-                 collision_integral_table=None):
+                 collision_integral_table=None,
+                 collision_integral_entry_error_counts=None):
         self.hardcode_params = hardcode_params
         self.clamp_thermo_to_fit_range = clamp_thermo_to_fit_range
         if rate_temperature_floor is None:
@@ -187,25 +200,35 @@ class PlatoMechanism(BaseMechanism):
         self._build_reaction_list()
         self.make_rates(hardcode_params)
         self.make_thermo()
-        if self.has_transport():
-            self.mole_fraction_tolerance = self.namespace.__getattr__(
-                "mole_fraction_tolerance"
-            )()
-            if collision_integral_table is True:
-                collision_integral_table = CollisionIntegralTable(
-                    *self.namespace.__getattr__(
-                        "collision_integral_table_range")()
-                )
-            self.collision_integral_table = collision_integral_table or None
-            self.collision_integral_entry_error_counts = (
-                laricchiuta_entry_error_counts)
-            try:
+        try:
+            if self.has_transport():
+                self.mole_fraction_tolerance = self.namespace.__getattr__(
+                    "mole_fraction_tolerance"
+                )()
+                self._set_collision_integral_table(
+                    mixture, collision_integral_table,
+                    collision_integral_entry_error_counts)
                 self.make_transport()
-            except ValueError:
-                # A refused table must not leave Plato's one live
-                # instance per process open.
-                self.finalize()
-                raise
+            elif collision_integral_table:
+                raise ValueError(
+                    "a collision-integral table needs generated transport, "
+                    f"which {mixture} with {transfer} does not have")
+        except ValueError:
+            # A refused table must not leave Plato's one live instance per
+            # process open.
+            self.finalize()
+            raise
+
+    def _set_collision_integral_table(self, mixture, table, counts):
+        if table is True:
+            table = CollisionIntegralTable(
+                *self.namespace.__getattr__("collision_integral_table_range")()
+            )
+        self.collision_integral_table = table or None
+        if (counts is None and mixture == laricchiuta_count_mixture
+                and table == laricchiuta_count_table):
+            counts = laricchiuta_entry_error_counts
+        self.collision_integral_entry_error_counts = counts
 
     def finalize(self):
         self.namespace.finalize()

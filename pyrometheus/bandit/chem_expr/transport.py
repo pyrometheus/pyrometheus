@@ -1,7 +1,7 @@
 import numpy as np
 import pymbolic.primitives as p
 from dataclasses import dataclass, field, InitVar
-from typing import List
+from typing import List, Optional
 
 
 # {{{ Constants
@@ -117,13 +117,31 @@ class GivenPairCollisionIntegrals:
     table lookups or input arguments, rather than as fits in
     temperature. A* is formed from Q22 and Q11, as Plato forms it from
     its looked-up values (``coll_int``, transport_coll_int_neut.F90).
-    C* is not given: the mixture rules do not read it.
+    It has the attributes of :class:`PairCollisionIntegrals` that the
+    mixture rules read.
+
+    .. attribute:: q_11
+    .. attribute:: q_22
+
+        Q(1,1) and Q(2,2) [m^2], as given.
+
+    .. attribute:: b_star
+
+        B*, as given.
+
+    .. attribute:: a_star
+
+        Q(2,2) / Q(1,1).
+
+    .. attribute:: c_star
+
+        *None*: C* is not given, and the mixture rules do not read it.
     """
     q_11: p.ExpressionNode
     q_22: p.ExpressionNode
     b_star: p.ExpressionNode
     a_star: p.ExpressionNode = field(init=False)
-    c_star: p.ExpressionNode = field(init=False, default=None)
+    c_star: Optional[p.ExpressionNode] = field(init=False, default=None)
 
     def __post_init__(self):
         self.a_star = self.q_22 / self.q_11
@@ -299,7 +317,8 @@ class MixtureTransport:
         :class:`StefanMaxwellDiffusion`.
     """
     molar_masses: InitVar[np.ndarray]
-    pair_collision_integrals: InitVar[List[List[PairCollisionIntegrals]]]
+    # PairCollisionIntegrals or GivenPairCollisionIntegrals
+    pair_collision_integrals: InitVar[List[List[object]]]
     temperature: InitVar[p.ExpressionNode]
     internal_specific_heats: InitVar[List[List[p.ExpressionNode]]]
     inverse_number_density_diffusivities: list = field(init=False)

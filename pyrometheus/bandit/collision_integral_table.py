@@ -23,6 +23,8 @@ cannot pass unnoticed.
 .. autofunction:: entry_error_counts
 .. autofunction:: check_entry_errors
 .. autodata:: laricchiuta_entry_error_counts
+.. autodata:: laricchiuta_count_mixture
+.. autodata:: laricchiuta_count_table
 """
 
 from dataclasses import dataclass
@@ -42,9 +44,11 @@ unit_roundoff = 2.0 ** -53
 # unit_roundoff, per kind (Q11, Q22, B*): entry_error_counts of the fit
 # form in chem_expr/transport.py, the largest over the air5 pairs of
 # Plato's database and the 50 K segments from 200 K to 100200 K (56.6,
-# 55.6 and 438.8), rounded up. A change of the fit form needs a new
-# count.
+# 55.6 and 438.8), rounded up. They hold for that mixture on that table
+# only (laricchiuta_count_mixture, laricchiuta_count_table). Other pairs,
+# another table or a change of the fit form need a new count.
 laricchiuta_entry_error_counts = (60.0, 60.0, 440.0)
+laricchiuta_count_mixture = "air5"
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,10 @@ class CollisionIntegralTable:
             + np.arange(self.num_nodes, dtype=np.float64)
             * self.temperature_step
         )
+
+
+# The table on which laricchiuta_entry_error_counts was counted.
+laricchiuta_count_table = CollisionIntegralTable(200.0, 100200.0, 50.0)
 
 
 def _in_node_temperature(expr, heavy_temperature):
@@ -142,7 +150,9 @@ def _exact_evaluator(expr, constants):
                 name = f"literal_{len(constants)}"
                 constants[name] = mpmath.mpf(repr(float(expr)))
                 return name
-            return repr(expr)
+            if isinstance(expr, (int, np.integer)):
+                return str(int(expr))
+            raise TypeError(f"entry_errors: no rule for the constant {expr!r}")
 
         def map_call(self, expr, enclosing_prec):
             return "mpmath.{}({})".format(
@@ -167,18 +177,18 @@ def entry_errors(table: CollisionIntegralTable, fits, heavy_temperature,
         before printing is not included.
     """
     import mpmath
-    mpmath.mp.dps = digits
     expressions = _fit_expressions(fits, heavy_temperature)
-    temperatures = [
-        mpmath.mpf(repr(float(t))) for t in table.node_temperatures()]
     errors = np.zeros(len(expressions))
-    for kind, row in enumerate(expressions):
-        for pair, expr in enumerate(row):
-            evaluator = _exact_evaluator(expr, {})
-            for node, temperature in enumerate(temperatures):
-                value = mpmath.mpf(float(values[node, kind, pair]))
-                errors[kind] = max(errors[kind], float(
-                    abs(value - evaluator(temperature)) / abs(value)))
+    with mpmath.workdps(digits):
+        temperatures = [
+            mpmath.mpf(repr(float(t))) for t in table.node_temperatures()]
+        for kind, row in enumerate(expressions):
+            for pair, expr in enumerate(row):
+                evaluator = _exact_evaluator(expr, {})
+                for node, temperature in enumerate(temperatures):
+                    value = mpmath.mpf(float(values[node, kind, pair]))
+                    errors[kind] = max(errors[kind], float(
+                        abs(value - evaluator(temperature)) / abs(value)))
     return errors
 
 
@@ -224,7 +234,10 @@ def _interval_rounding(expr, temperature, unit):
             return iv.mpf(int(e)), mpmath.mpf(0)
         if isinstance(e, (float, np.floating)):
             value = float(e)
-            conversion = (mpmath.mpf(0) if value == int(value)
+            # An integer below 2^53 is printed exactly. Any other literal is
+            # a decimal that the compiler rounds to a double.
+            exact = value == int(value) and abs(value) < 2.0 ** 53
+            conversion = (mpmath.mpf(0) if exact
                           else unit * abs(mpmath.mpf(repr(value))))
             return iv.mpf(repr(value)), conversion
         if isinstance(e, p.Variable) and e.name == "node_temperature":
@@ -284,24 +297,32 @@ def entry_error_counts(table: CollisionIntegralTable, fits, heavy_temperature,
     """
     import mpmath
     from mpmath import iv
-    iv.prec = 113
-    unit = mpmath.mpf(2) ** -53
     nodes = table.node_temperatures()
     if segments is None:
         segments = range(table.num_nodes - 1)
     expressions = _fit_expressions(fits, heavy_temperature)
     counts = np.zeros(len(expressions))
-    for kind, row in enumerate(expressions):
-        for expr in row:
-            for segment in segments:
-                temperature = iv.mpf([repr(float(nodes[segment])),
-                                      repr(float(nodes[segment + 1]))])
-                value, error = _interval_rounding(expr, temperature, unit)
-                lower, upper = mpmath.mpf(value.a), mpmath.mpf(value.b)
-                smallest = (mpmath.mpf(0) if lower <= 0 <= upper
-                            else min(abs(lower), abs(upper)))
-                counts[kind] = max(
-                    counts[kind], float(error / smallest / unit))
+    # The interval context has no local precision manager, so its
+    # precision is restored by hand.
+    interval_precision = iv.prec
+    iv.prec = 113
+    try:
+        with mpmath.workprec(113):
+            unit = mpmath.mpf(2) ** -53
+            for kind, row in enumerate(expressions):
+                for expr in row:
+                    for segment in segments:
+                        temperature = iv.mpf([repr(float(nodes[segment])),
+                                              repr(float(nodes[segment + 1]))])
+                        value, error = _interval_rounding(
+                            expr, temperature, unit)
+                        lower, upper = mpmath.mpf(value.a), mpmath.mpf(value.b)
+                        smallest = (mpmath.mpf(0) if lower <= 0 <= upper
+                                    else min(abs(lower), abs(upper)))
+                        counts[kind] = max(
+                            counts[kind], float(error / smallest / unit))
+    finally:
+        iv.prec = interval_precision
     return counts
 
 # }}}

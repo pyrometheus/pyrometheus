@@ -134,3 +134,57 @@ def test_laricchiuta_count_bounds_the_fits(tabulated):
     assert np.all(
         tabulated.collision_integral_entry_errors <= counts * unit_roundoff)
     assert np.all(counts >= 0.9 * np.array(laricchiuta_entry_error_counts))
+
+
+# A short table keeps the counting and the 40-digit evaluation quick.
+short_table = CollisionIntegralTable(200.0, 1200.0, 50.0)
+
+
+def test_fixed_count_needs_its_mixture_and_table():
+    # laricchiuta_entry_error_counts was counted for air5 on Plato's
+    # default table only.
+    with pytest.raises(ValueError, match="entry_error_counts"):
+        PlatoMechanism("air5", "air5", "TTv", plato_db_path(),
+                       collision_integral_table=short_table)
+
+
+def test_count_computed_for_another_table():
+    mech = PlatoMechanism(
+        "air5", "air5", "TTv", plato_db_path(),
+        collision_integral_table=short_table,
+        collision_integral_entry_error_counts="compute")
+    mech.finalize()
+    counts = np.asarray(mech.collision_integral_entry_error_counts)
+    assert np.all(mech.collision_integral_entry_errors
+                  <= counts * unit_roundoff)
+    # Below 1200 K the logarithms are small, so the count is lower than
+    # on the full table.
+    assert np.all(counts <= laricchiuta_entry_error_counts)
+
+
+@pytest.mark.parametrize("arguments", [
+    ("air5", "air5", "TTvTe"), ("air11", "air11_park93", "TTv")])
+def test_table_without_transport_is_refused(arguments):
+    with pytest.raises(ValueError, match="needs generated transport"):
+        PlatoMechanism(*arguments, plato_db_path(),
+                       collision_integral_table=True)
+
+
+def test_literals_in_the_counts():
+    import mpmath
+    import pymbolic.primitives as p
+    from mpmath import iv
+    from pyrometheus.bandit.collision_integral_table import (
+        _exact_evaluator, _interval_rounding)
+    temperature = p.Variable("node_temperature")
+    # A numpy integer prints as np.int64(3), which the exact evaluator
+    # must write as 3.
+    evaluator = _exact_evaluator(np.int64(3) * temperature, {})
+    assert evaluator(mpmath.mpf(2)) == 6
+    unit = mpmath.mpf(2) ** -53
+    interval = iv.mpf([1, 2])
+    # An integer-valued literal is exact below 2^53, and rounded above.
+    _, small = _interval_rounding(4.0 * temperature, interval, unit)
+    _, large = _interval_rounding(1e23 * temperature, interval, unit)
+    assert small == 2 * unit * 4
+    assert large > 2 * unit * mpmath.mpf(10) ** 23

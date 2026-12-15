@@ -6,13 +6,19 @@ from pyrometheus.bandit.chem_expr.kinetics import (FalloffReaction,
                                                    RateCoefficient)
 from pyrometheus.bandit.chem_expr.thermo import (SpeciesNASAThermo,
                                                  SpeciesVibrationalThermo)
-from pyrometheus.bandit.chem_expr.transport import (MixtureTransport,
-                                                    PairCollisionIntegrals,
-                                                    collision_integral_inputs)
-from pyrometheus.bandit.collision_integral_table import (CollisionIntegralTable,
-                                                         check_entry_errors,
-                                                         entry_errors,
-                                                         tabulate)
+from pyrometheus.bandit.chem_expr.transport import (
+    GivenPairCollisionIntegrals,
+    MixtureTransport,
+    PairCollisionIntegrals,
+    collision_integral_inputs,
+)
+from pyrometheus.bandit.collision_integral_table import (
+    CollisionIntegralTable,
+    check_entry_errors,
+    entry_error_counts,
+    entry_errors,
+    tabulate,
+)
 
 
 class BaseNamespace:
@@ -73,7 +79,10 @@ class BaseMechanism:
         shape=(0,), dtype=object
     )
     param_vals: np.ndarray = np.empty(shape=(0,), dtype=np.float64)
-    pair_collision_integrals: List[List[PairCollisionIntegrals]] = None
+    # What the mixture transport reads: the fits, or with a table the
+    # input array collision_integrals (GivenPairCollisionIntegrals).
+    pair_collision_integrals: List[List[Union[
+        PairCollisionIntegrals, GivenPairCollisionIntegrals]]] = None
     mixture_transport: MixtureTransport = None
     # The mixture transport in the collision integrals given as the input
     # array ``collision_integrals[kind][pair]``
@@ -86,8 +95,11 @@ class BaseMechanism:
     collision_integral_table: CollisionIntegralTable = None
     # A priori bounds of the table entries of this mechanism's fit form,
     # per kind (Q11, Q22, B*), in units of the unit roundoff. A table
-    # needs them (collision_integral_table.entry_error_counts).
-    collision_integral_entry_error_counts: Tuple[float, ...] = None
+    # needs them (collision_integral_table.entry_error_counts). "compute"
+    # counts them for this mechanism's pairs and table when the table is
+    # built, which takes minutes for a full table.
+    collision_integral_entry_error_counts: Union[
+        Tuple[float, ...], str] = None
     # The fits of every pair (i, j), j >= i, whether or not a table is used.
     pair_collision_integral_fits: dict = None
     # With a table: the fits at its nodes, (num_nodes, 3, num_pairs), and
@@ -595,11 +607,17 @@ class BaseMechanism:
         if self.collision_integral_entry_error_counts is None:
             raise ValueError(
                 "a collision-integral table needs the a priori rounding "
-                "bound of the fit form "
-                "(collision_integral_entry_error_counts)"
+                "bound of the fit form for these pairs and this table "
+                "(collision_integral_entry_error_counts): compute it with "
+                "collision_integral_table.entry_error_counts and pass it, "
+                'or pass "compute"'
             )
         table = self.collision_integral_table
         fits = self.pair_collision_integral_fits
+        if isinstance(self.collision_integral_entry_error_counts, str):
+            assert self.collision_integral_entry_error_counts == "compute"
+            self.collision_integral_entry_error_counts = tuple(
+                entry_error_counts(table, fits, self.heavy_temperature))
         self.collision_integral_values = tabulate(
             table, fits, self.heavy_temperature)
         self.collision_integral_entry_errors = entry_errors(
