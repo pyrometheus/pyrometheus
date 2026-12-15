@@ -137,6 +137,21 @@ class CppExpressionMapper(StringifyMapper):
             self.rec(expr.else_, PREC_IF, *args, **kwargs),
         )
 
+
+class CppScalarSelectMapper(CppExpressionMapper):
+    """Converts both arms of a conditional to ``ScalarT``, so that the
+    conditional compiles with automatic-differentiation scalars whose
+    expression templates give the arms different types. For ``double``
+    the conversion leaves every value unchanged.
+    """
+
+    def map_if(self, expr, enclosing_prec, *args, **kwargs):
+        return "(%s ? ScalarT(%s) : ScalarT(%s))" % (
+            self.rec(expr.condition, PREC_IF, *args, **kwargs),
+            self.rec(expr.then, PREC_NONE, *args, **kwargs),
+            self.rec(expr.else_, PREC_NONE, *args, **kwargs),
+        )
+
 # }}}
 
 
@@ -763,10 +778,14 @@ struct ${name}
         return collision_integrals;
     }
     %else:
+    using CollisionValuesT =
+        std::array<std::array<double, num_collision_pairs>, ${num_kinds}>;
+
     // Collision integrals at the table nodes, ${table_range},
-    // [node][kind][pair]. A function-local constant array: one copy in
-    // device memory per translation unit that uses it in device code, and no
-    // copy step at start-up.
+    // [node][kind][pair], as a function-local constant array. nvcc 12.8 for
+    // sm_80 places it in global memory, read through the read-only path.
+    // Without relocatable device code each translation unit that uses it in
+    // device code carries its own copy.
     PYRO_HOST_DEVICE
     static const double *collision_integral_values()
     {
@@ -782,7 +801,8 @@ struct ${name}
     }
 
     // The value of a scalar, or of an automatic-differentiation scalar
-    // that provides val(), to find the table node.
+    // that provides val(), to find the table node. ScalarT is double or
+    // such a scalar over double (Sacado's Fad types, nested ones included).
     template <typename T>
     PYRO_HOST_DEVICE
     static double collision_table_value(T const &x)
@@ -793,15 +813,19 @@ struct ${name}
             return collision_table_value(x.val());
     }
 
-    // Plato's lookup (coll_int, transport_coll_int_neut.F90) in its
-    // operation order: the heavy temperature clamped to the table range,
-    // the left node, and linear interpolation. A clamped temperature has
-    // zero derivative, and inside the range the derivative is the slope of
-    // the node interval. A NaN temperature takes node 0 and gives NaN
-    // through the interpolation weight.
+    // The left node of Plato's lookup (coll_int, transport_coll_int_neut.F90)
+    // and the interpolation weight, in its operation order: the heavy
+    // temperature clamped to the table range, the left node, the weight
+    // (Th - T_left) / dT. The position is found in double from the value of
+    // the temperature, and the weight is a ScalarT, so in an automatic-
+    // differentiation scalar it carries the derivative 1 / dT. Two intended
+    // deviations from Plato: the right node is clamped to the last node
+    // (Plato reads one entry past its table at Tmax, with weight 0), and a
+    // NaN temperature takes node 0 and gives NaN through the weight (Plato's
+    // MAX and MIN with NaN are unspecified).
     PYRO_HOST_DEVICE
-    static CollisionIntegralsT get_collision_integrals(
-        TemperatureT const &temperature)
+    static int collision_table_node(
+        TemperatureT const &temperature, ScalarT &weight)
     {
         const ScalarT heavy = ${cgm(bandit_mech.heavy_temperature)};
         ScalarT clamped = heavy;
@@ -815,12 +839,27 @@ struct ${name}
             position >= 0.0
                 ? (position <= ${last_node} ? position : ${last_node})
                 : 0.0);
-        const int right = left + 1 < ${num_nodes} ? left + 1 : ${num_nodes - 1};
-        const ScalarT weight =
+        weight =
             (clamped - (${minimum} + static_cast<double>(left) * ${step}))
             * ${inverse_step};
-        const double *lower = collision_integral_values() + left * ${node_size};
-        const double *upper = collision_integral_values() + right * ${node_size};
+        return left;
+    }
+
+    // The collision integrals by linear interpolation in the table. In an
+    // automatic-differentiation scalar the derivative is the slope of the
+    // node interval [T_k, T_k+1) that holds the heavy temperature, so an
+    // interior node takes the interval on its right. Below the table, above
+    // it and at its last node the derivative is zero.
+    PYRO_HOST_DEVICE
+    static CollisionIntegralsT get_collision_integrals(
+        TemperatureT const &temperature)
+    {
+        const double *table = collision_integral_values();
+        ScalarT weight;
+        const int left = collision_table_node(temperature, weight);
+        const int right = left + 1 < ${num_nodes} ? left + 1 : ${num_nodes - 1};
+        const double *lower = table + left * ${node_size};
+        const double *upper = table + right * ${node_size};
         CollisionIntegralsT collision_integrals;
         for (int kind = 0; kind < ${num_kinds}; ++kind) {
             for (int pair = 0; pair < num_collision_pairs; ++pair) {
@@ -829,6 +868,53 @@ struct ${name}
                     lower[entry] + (upper[entry] - lower[entry]) * weight;
             }
         }
+        return collision_integrals;
+    }
+
+    // The derivatives of the looked-up integrals in the heavy temperature,
+    // exactly those an automatic-differentiation scalar carries through
+    // get_collision_integrals: (b - a) / dT of the interval the lookup
+    // uses, zero below and above the table, and zero at its last node.
+    PYRO_HOST_DEVICE
+    static CollisionIntegralsT get_collision_integral_slopes(
+        TemperatureT const &temperature)
+    {
+        const double *table = collision_integral_values();
+        ScalarT weight;
+        const int left = collision_table_node(temperature, weight);
+        const int right = left + 1 < ${num_nodes} ? left + 1 : ${num_nodes - 1};
+        const double heavy = collision_table_value(
+            ${cgm(bandit_mech.heavy_temperature)});
+        const bool outside = heavy < ${minimum} || heavy > ${maximum};
+        const double *lower = table + left * ${node_size};
+        const double *upper = table + right * ${node_size};
+        CollisionIntegralsT slopes;
+        for (int kind = 0; kind < ${num_kinds}; ++kind) {
+            for (int pair = 0; pair < num_collision_pairs; ++pair) {
+                const int entry = kind * num_collision_pairs + pair;
+                slopes[kind][pair] = outside
+                    ? 0.0 : (upper[entry] - lower[entry]) * ${inverse_step};
+            }
+        }
+        return slopes;
+    }
+
+    // Collision integrals as ScalarT from stored double values and slopes:
+    // value + slope (Th - value of Th). The value is the stored value
+    // exactly, and in an automatic-differentiation scalar the derivative is
+    // the slope times that of Th, as get_collision_integrals gives it.
+    PYRO_HOST_DEVICE
+    static CollisionIntegralsT collision_integrals_from_values_and_slopes(
+        TemperatureT const &temperature, CollisionValuesT const &values,
+        CollisionValuesT const &slopes)
+    {
+        const ScalarT heavy = ${cgm(bandit_mech.heavy_temperature)};
+        const ScalarT offset = heavy - collision_table_value(heavy);
+        CollisionIntegralsT collision_integrals;
+        for (int kind = 0; kind < ${num_kinds}; ++kind)
+            for (int pair = 0; pair < num_collision_pairs; ++pair)
+                collision_integrals[kind][pair] =
+                    values[kind][pair] + slopes[kind][pair] * offset;
         return collision_integrals;
     }
     %endif
@@ -990,7 +1076,9 @@ struct ${name}
     // The functions below take the collision integrals as
     // get_collision_integrals returns them. A* is formed as Q22 / Q11. With
     // the same integrals they give what the functions without the suffix
-    // give.
+    // give. They compute each symmetric matrix entry once, and their
+    // conditionals convert both arms to ScalarT, so that they compile with
+    // automatic-differentiation scalars.
     PYRO_HOST_DEVICE
     static Species2T get_species_binary_mass_diffusivities_from_collision_integrals(
         TemperatureT const &temperature,
@@ -999,7 +1087,11 @@ struct ${name}
         Species2T binary_diffusivities;
         %for i, row in enumerate(given.inverse_number_density_diffusivities):
         %for j, expr in enumerate(row):
-        binary_diffusivities[${i}][${j}] = ${cgm(boltzmann * heavy / expr)};
+        %if j < i:
+        binary_diffusivities[${i}][${j}] = binary_diffusivities[${j}][${i}];
+        %else:
+        binary_diffusivities[${i}][${j}] = ${cgm_select(boltzmann * heavy / expr)};
+        %endif
         %endfor
         %endfor
         return binary_diffusivities;
@@ -1014,7 +1106,11 @@ struct ${name}
         Species2T matrix;
         %for i, row in enumerate(given.viscosity_matrix):
         %for j, expr in enumerate(row):
-        matrix[${i}][${j}] = ${cgm(expr)};
+        %if j < i:
+        matrix[${i}][${j}] = matrix[${j}][${i}];
+        %else:
+        matrix[${i}][${j}] = ${cgm_select(expr)};
+        %endif
         %endfor
         %endfor
         const SpeciesT solution = solve_transport_system(matrix, mole_fractions);
@@ -1034,13 +1130,17 @@ struct ${name}
         Species2T matrix;
         %for i, row in enumerate(given.conductivity_matrix):
         %for j, expr in enumerate(row):
-        matrix[${i}][${j}] = ${cgm(expr)};
+        %if j < i:
+        matrix[${i}][${j}] = matrix[${j}][${i}];
+        %else:
+        matrix[${i}][${j}] = ${cgm_select(expr)};
+        %endif
         %endfor
         %endfor
         const SpeciesT solution = solve_transport_system(matrix, mole_fractions);
         TemperaturesT conductivities;
         %for k, expr in enumerate(given.internal_conductivities):
-        conductivities[${k}] = ${cgm(expr)};
+        conductivities[${k}] = ${cgm_select(expr)};
         %endfor
         %for i in range(bandit_mech.num_species):
         conductivities[0] += mole_fractions[${i}] * solution[${i}];
@@ -1101,6 +1201,7 @@ class CppBanditCodeGenerator(CodeGenerator):
             bandit_mech=bandit_mech,
             opts=opts,
             cgm=CppExpressionMapper(),
+            cgm_select=CppScalarSelectMapper(),
             rate_temperature=bandit_mech.rate_temperature_name,
             str_np=str_np,
             float_to_cpp=float_to_cpp,

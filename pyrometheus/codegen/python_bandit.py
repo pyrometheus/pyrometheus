@@ -501,8 +501,11 @@ class Thermochemistry:
     def get_collision_integrals(self, temperature):
         # Plato's lookup (coll_int, transport_coll_int_neut.F90) in its
         # operation order: the heavy temperature clamped to the table range,
-        # the left node, and linear interpolation. A NaN temperature takes
-        # node 0 and gives NaN through the interpolation weight.
+        # the left node, and linear interpolation. Two intended deviations
+        # from Plato: the right node is clamped to the last node (Plato reads
+        # one entry past its table at Tmax, with weight 0), and a NaN
+        # temperature takes node 0 and gives NaN through the interpolation
+        # weight (Plato's MAX and MIN with NaN are unspecified).
         clamped = self.pyro_np.minimum(
             self.pyro_np.maximum(${cgm(bandit_mech.heavy_temperature)}, ${minimum}),
             ${repr(float(table.maximum_temperature))})
@@ -516,6 +519,28 @@ class Thermochemistry:
         lower = self._collision_integral_values[..., left]
         upper = self._collision_integral_values[..., right]
         return lower + (upper - lower) * weight
+
+    def get_collision_integral_slopes(self, temperature):
+        # The derivatives of get_collision_integrals in the heavy
+        # temperature: (b - a) / dT of the interval the lookup uses, where an
+        # interior node takes the interval on its right, and zero below and
+        # above the table and at its last node.
+        heavy = ${cgm(bandit_mech.heavy_temperature)}
+        clamped = self.pyro_np.minimum(
+            self.pyro_np.maximum(heavy, ${minimum}),
+            ${repr(float(table.maximum_temperature))})
+        position = (clamped - ${minimum}) * ${inverse_step}
+        left = self.pyro_np.where(
+            position >= 0.0,
+            self.pyro_np.where(position <= ${last_node}, position, ${last_node}),
+            0.0).astype(np.int64)
+        right = self.pyro_np.minimum(left + 1, ${last_node})
+        outside = self.pyro_np.logical_or(
+            heavy < ${minimum}, heavy > ${repr(float(table.maximum_temperature))})
+        lower = self._collision_integral_values[..., left]
+        upper = self._collision_integral_values[..., right]
+        return self.pyro_np.where(
+            outside, 0.0, (upper - lower) * ${inverse_step})
     %endif
 
     def get_species_binary_mass_diffusivities(self, temperature):

@@ -255,6 +255,7 @@ shared_functions = [
     "get_species_diffusion_fluxes",
     "get_species_diffusion_fluxes_from_binary_diffusivities",
     "get_collision_integrals",
+    "get_collision_integral_slopes",
     "get_species_binary_mass_diffusivities_from_collision_integrals",
     "get_mixture_viscosity_from_collision_integrals",
     "get_mixture_thermal_conductivities_from_collision_integrals",

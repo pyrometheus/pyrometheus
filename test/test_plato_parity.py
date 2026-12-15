@@ -1581,12 +1581,52 @@ def test_collision_integral_table_holds_the_fits(case):
 
 
 def test_collision_integral_table_entry_errors(case):
-    # Measured when the table was first generated for air5, with 40-digit
-    # mpmath: the entries round within a few units in the last place.
+    # The entries round within their a priori count, and by at least one
+    # unit in the last place somewhere: the mpmath comparison sees the
+    # rounding. On macOS arm64 they were 7.3, 5.7 and 34 u, and a
+    # platform's exp and log may change them within the count.
     require_collision_integral_table(case)
-    np.testing.assert_allclose(
-        case.mech.collision_integral_entry_errors,
-        [8.098881e-16, 6.379197e-16, 3.776629e-15], rtol=1e-6)
+    from pyrometheus.bandit.collision_integral_table import unit_roundoff
+    errors = case.mech.collision_integral_entry_errors / unit_roundoff
+    assert np.all(errors <= case.mech.collision_integral_entry_error_counts)
+    assert np.all(errors >= 1)
+
+
+@pytest.mark.parametrize("heavy", [
+    50.0, 200.0, 325.0, 1000.0, 1010.0, 9255.0, 100175.0, 100200.0, 1.5e5])
+def test_collision_integral_slopes(case, heavy):
+    # The slope of the interval the lookup uses: the right one at an
+    # interior node, zero at the last node and outside the table. Away
+    # from the nodes it is the central difference of the lookup.
+    require_collision_integral_table(case)
+    table = case.mech.collision_integral_table
+    values = case.mech.collision_integral_values
+    gas = case.gas
+    slopes = np.asarray(gas.get_collision_integral_slopes(
+        case.temperature((heavy,) * 3)))
+    inside = table.minimum_temperature <= heavy < table.maximum_temperature
+    if inside:
+        left = int((heavy - table.minimum_temperature)
+                   * (1.0 / table.temperature_step))
+        expected = (values[left + 1] - values[left]) * (
+            1.0 / table.temperature_step)
+    else:
+        expected = np.zeros(values.shape[1:])
+    np.testing.assert_array_equal(slopes, expected)
+    nodes = table.node_temperatures()
+    if inside and np.min(np.abs(nodes - heavy)) > 1.0:
+        step = 1e-3
+        difference = (
+            np.asarray(gas.get_collision_integrals(
+                case.temperature((heavy + step,) * 3)))
+            - np.asarray(gas.get_collision_integrals(
+                case.temperature((heavy - step,) * 3)))) / (2 * step)
+        # The lookup is linear inside an interval, so only rounding
+        # separates the difference from the slope.
+        for kind in range(len(slopes)):
+            np.testing.assert_allclose(
+                slopes[kind], difference[kind], rtol=1e-6,
+                atol=1e-6 * np.abs(slopes[kind]).max())
 
 
 @block("transport")
