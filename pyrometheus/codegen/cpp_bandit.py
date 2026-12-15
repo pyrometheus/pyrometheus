@@ -17,7 +17,9 @@ from pymbolic.mapper.stringifier import (
 
 from pyrometheus.bandit.general_thermochem import BaseMechanism
 from pyrometheus.bandit.chem_expr.transport import (
-    _boltzmann as transport_boltzmann
+    _boltzmann as transport_boltzmann,
+    collision_integral_kinds,
+    collision_integral_pairs,
 )
 
 from . import CodeGenerator, CodeGenerationOptions
@@ -714,6 +716,33 @@ struct ${name}
         }
         return solution;
     }
+<%
+    pairs = collision_integral_pairs(bandit_mech.num_species)
+    num_kinds = len(collision_integral_kinds)
+    fit_expressions = [
+        [getattr(bandit_mech.pair_collision_integral_fits[pair], kind)
+         for pair in pairs]
+        for kind in collision_integral_kinds
+    ]
+%>
+    // Collision integrals [kind][pair]: kinds Q11 [m^2], Q22 [m^2] and B*,
+    // pairs (i, j), j >= i, row by row.
+    static constexpr int num_collision_pairs = ${len(pairs)};
+    using CollisionIntegralsT =
+        std::array<std::array<ScalarT, num_collision_pairs>, ${num_kinds}>;
+
+    PYRO_HOST_DEVICE
+    static CollisionIntegralsT get_collision_integrals(
+        TemperatureT const &temperature)
+    {
+        CollisionIntegralsT collision_integrals;
+        %for c, row in enumerate(fit_expressions):
+        %for k, expr in enumerate(row):
+        collision_integrals[${c}][${k}] = ${cgm(expr)};
+        %endfor
+        %endfor
+        return collision_integrals;
+    }
 
     PYRO_HOST_DEVICE
     static Species2T get_species_binary_mass_diffusivities(
@@ -848,6 +877,67 @@ struct ${name}
         %endfor
         return conductivities;
     }
+<% given = bandit_mech.collision_integral_transport %>
+    // The functions below take the collision integrals as
+    // get_collision_integrals returns them. A* is formed as Q22 / Q11. With
+    // the same integrals they give what the functions without the suffix
+    // give.
+    PYRO_HOST_DEVICE
+    static Species2T get_species_binary_mass_diffusivities_from_collision_integrals(
+        TemperatureT const &temperature,
+        CollisionIntegralsT const &collision_integrals)
+    {
+        Species2T binary_diffusivities;
+        %for i, row in enumerate(given.inverse_number_density_diffusivities):
+        %for j, expr in enumerate(row):
+        binary_diffusivities[${i}][${j}] = ${cgm(boltzmann * heavy / expr)};
+        %endfor
+        %endfor
+        return binary_diffusivities;
+    }
+
+    PYRO_HOST_DEVICE
+    static ScalarT get_mixture_viscosity_from_collision_integrals(
+        TemperatureT const &temperature, SpeciesT const &mass_fractions,
+        CollisionIntegralsT const &collision_integrals)
+    {
+        const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
+        Species2T matrix;
+        %for i, row in enumerate(given.viscosity_matrix):
+        %for j, expr in enumerate(row):
+        matrix[${i}][${j}] = ${cgm(expr)};
+        %endfor
+        %endfor
+        const SpeciesT solution = solve_transport_system(matrix, mole_fractions);
+        return 0.0
+            %for i in range(bandit_mech.num_species):
+            + mole_fractions[${i}] * solution[${i}]
+            %endfor
+            ;
+    }
+
+    PYRO_HOST_DEVICE
+    static TemperaturesT get_mixture_thermal_conductivities_from_collision_integrals(
+        TemperatureT const &temperature, SpeciesT const &mass_fractions,
+        CollisionIntegralsT const &collision_integrals)
+    {
+        const SpeciesT mole_fractions = get_transport_mole_fractions(mass_fractions);
+        Species2T matrix;
+        %for i, row in enumerate(given.conductivity_matrix):
+        %for j, expr in enumerate(row):
+        matrix[${i}][${j}] = ${cgm(expr)};
+        %endfor
+        %endfor
+        const SpeciesT solution = solve_transport_system(matrix, mole_fractions);
+        TemperaturesT conductivities;
+        %for k, expr in enumerate(given.internal_conductivities):
+        conductivities[${k}] = ${cgm(expr)};
+        %endfor
+        %for i in range(bandit_mech.num_species):
+        conductivities[0] += mole_fractions[${i}] * solution[${i}];
+        %endfor
+        return conductivities;
+    }
 
     %endif
 };
@@ -906,6 +996,8 @@ class CppBanditCodeGenerator(CodeGenerator):
             str_np=str_np,
             float_to_cpp=float_to_cpp,
             boltzmann=transport_boltzmann,
+            collision_integral_kinds=collision_integral_kinds,
+            collision_integral_pairs=collision_integral_pairs,
             temperature_type=temperature_type,
             temperature_leading_term=temperature_leading_term,
         ).strip() + "\n"

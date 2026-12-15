@@ -250,6 +250,10 @@ shared_functions = [
     "get_mixture_viscosity", "get_mixture_thermal_conductivities",
     "get_species_diffusion_fluxes",
     "get_species_diffusion_fluxes_from_binary_diffusivities",
+    "get_collision_integrals",
+    "get_species_binary_mass_diffusivities_from_collision_integrals",
+    "get_mixture_viscosity_from_collision_integrals",
+    "get_mixture_thermal_conductivities_from_collision_integrals",
 ]
 
 # The NASA vibrational split subtracts the translational-rotational
@@ -291,6 +295,8 @@ def call_arguments(case, function, state, mass_fractions):
         "binary_diffusivities": lambda: np.asarray(
             case.gas.get_species_binary_mass_diffusivities(temperature)),
         "mole_fraction_gradients": lambda: mole_fraction_gradients(case),
+        "collision_integrals": lambda: np.asarray(
+            case.gas.get_collision_integrals(temperature)),
     }
     names = inspect.signature(getattr(case.gas, function)).parameters
     return [values[name]() for name in names]
@@ -588,6 +594,37 @@ def test_cpp_diffusion_fluxes_match_plato(case, state):
     ):
         np.testing.assert_allclose(
             actual, expected, rtol=1e-11, atol=1e-11 * np.abs(expected).max())
+
+
+# Below, on and between Plato's table nodes, and above the table.
+table_heavy_temperatures = [
+    50.0, 200.0, 325.0, 1000.0, 5025.0, 15025.0, 100175.0, 1.5e5]
+
+
+@pytest.mark.parametrize("heavy", table_heavy_temperatures)
+def test_cpp_mixture_transport_from_collision_integrals(case, heavy):
+    require(case, library="plato")
+    if not case.mech.has_transport():
+        pytest.skip("no transport generated for this mixture")
+    temperature = case.temperature((heavy, 0.8 * heavy, 0.8 * heavy))
+    mass_fractions = case.mass_fractions()
+    cpp = case.cpp
+    integrals = cpp.get_collision_integrals(temperature)
+    pairs = [
+        (cpp.get_species_binary_mass_diffusivities(temperature),
+         cpp.get_species_binary_mass_diffusivities_from_collision_integrals(
+             temperature, integrals)),
+        (cpp.get_mixture_viscosity(temperature, mass_fractions),
+         cpp.get_mixture_viscosity_from_collision_integrals(
+             temperature, mass_fractions, integrals)),
+        (cpp.get_mixture_thermal_conductivities(temperature, mass_fractions),
+         cpp.get_mixture_thermal_conductivities_from_collision_integrals(
+             temperature, mass_fractions, integrals)),
+    ]
+    # A* from Q22 / Q11 instead of the reduced integrals.
+    for expected, actual in pairs:
+        np.testing.assert_allclose(
+            np.asarray(actual), np.asarray(expected), rtol=1e-14, atol=0)
 
 
 @pytest.mark.parametrize("state", states, ids=state_id)

@@ -7,7 +7,9 @@ import numpy as np  # noqa: F401
 from mako.template import Template
 from pyrometheus.bandit.general_thermochem import BaseMechanism
 from pyrometheus.bandit.chem_expr.transport import (
-    _boltzmann as transport_boltzmann
+    _boltzmann as transport_boltzmann,
+    collision_integral_kinds,
+    collision_integral_pairs,
 )
 
 from . import CodeGenerator, CodeGenerationOptions
@@ -444,6 +446,23 @@ class Thermochemistry:
             + ${repr(bandit_mech.mole_fraction_tolerance)}
         )
         return shifted / self.pyro_np.sum(shifted, axis=0)
+<%
+    fit_expressions = [
+        [getattr(bandit_mech.pair_collision_integral_fits[pair], kind)
+         for pair in collision_integral_pairs(bandit_mech.num_species)]
+        for kind in collision_integral_kinds
+    ]
+%>
+    def get_collision_integrals(self, temperature):
+        return self._pyro_make_array([
+            %for row in fit_expressions:
+            self._pyro_make_array([
+                %for expr in row:
+                ${cgm(expr)},
+                %endfor
+            ]),
+            %endfor
+        ])
 
     def get_species_binary_mass_diffusivities(self, temperature):
         return self._pyro_make_array([
@@ -563,6 +582,64 @@ class Thermochemistry:
             ${cgm(expr)}${" + translational" if k == 0 else ""},
             %endfor
         ])
+<% given = bandit_mech.collision_integral_transport %>
+    # The functions below take the collision integrals as the argument
+    # collision_integrals[kind][pair], as get_collision_integrals returns
+    # them: kinds Q11 [m^2], Q22 [m^2] and B*, pairs (i, j), j >= i, row by
+    # row. A* is formed as Q22 / Q11. With the same integrals they give
+    # what the functions without the suffix give.
+    def get_species_binary_mass_diffusivities_from_collision_integrals(
+            self, temperature, collision_integrals):
+        return self._pyro_make_array([
+            %for row in given.inverse_number_density_diffusivities:
+            self._pyro_make_array([
+                %for expr in row:
+                ${cgm(boltzmann * bandit_mech.heavy_temperature / expr)},
+                %endfor
+            ]),
+            %endfor
+        ])
+
+    def get_mixture_viscosity_from_collision_integrals(
+            self, temperature, mass_fractions, collision_integrals):
+        mole_fractions = self._get_transport_mole_fractions(mass_fractions)
+        solution = self._pyro_linear_solve([
+            %for row in given.viscosity_matrix:
+            [
+                %for expr in row:
+                ${cgm(expr)},
+                %endfor
+            ],
+            %endfor
+        ], mole_fractions)
+        return (
+            %for i in range(bandit_mech.num_species):
+            + mole_fractions[${i}] * solution[${i}]
+            %endfor
+        )
+
+    def get_mixture_thermal_conductivities_from_collision_integrals(
+            self, temperature, mass_fractions, collision_integrals):
+        mole_fractions = self._get_transport_mole_fractions(mass_fractions)
+        solution = self._pyro_linear_solve([
+            %for row in given.conductivity_matrix:
+            [
+                %for expr in row:
+                ${cgm(expr)},
+                %endfor
+            ],
+            %endfor
+        ], mole_fractions)
+        translational = (
+            %for i in range(bandit_mech.num_species):
+            + mole_fractions[${i}] * solution[${i}]
+            %endfor
+        )
+        return self._pyro_make_array([
+            %for k, expr in enumerate(given.internal_conductivities):
+            ${cgm(expr)}${" + translational" if k == 0 else ""},
+            %endfor
+        ])
     %endif
 """, strict_undefined=True)
 
@@ -603,6 +680,8 @@ class PythonBanditCodeGenerator(CodeGenerator):
             str_np=str_np,
             temperature_leading_term=temperature_leading_term,
             boltzmann=transport_boltzmann,
+            collision_integral_kinds=collision_integral_kinds,
+            collision_integral_pairs=collision_integral_pairs,
             cgm=CodeGenerationMapper(),
             rate_temperature=bandit_mech.rate_temperature_name,
             Variable=p.Variable,

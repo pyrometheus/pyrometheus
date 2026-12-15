@@ -98,6 +98,52 @@ class PairCollisionIntegrals:
         self.b_star = (5 * omega_12 - 4 * omega_13) / omega_11
         self.c_star = omega_12 / omega_11
 
+
+# The collision integrals that the mixture rules read, in the order in
+# which tables and generated code hold them.
+collision_integral_kinds = ("q_11", "q_22", "b_star")
+
+
+def collision_integral_pairs(num_species):
+    """:returns: The species pairs ``(i, j)``, ``j >= i``, in the order
+        in which tables and generated code hold their collision integrals.
+    """
+    return [(i, j) for i in range(num_species) for j in range(i, num_species)]
+
+
+@dataclass
+class GivenPairCollisionIntegrals:
+    """Collision integrals of one pair given as expressions, such as
+    table lookups or input arguments, rather than as fits in
+    temperature. A* is formed from Q22 and Q11, as Plato forms it from
+    its looked-up values (``coll_int``, transport_coll_int_neut.F90).
+    C* is not given: the mixture rules do not read it.
+    """
+    q_11: p.ExpressionNode
+    q_22: p.ExpressionNode
+    b_star: p.ExpressionNode
+    a_star: p.ExpressionNode = field(init=False)
+    c_star: p.ExpressionNode = field(init=False, default=None)
+
+    def __post_init__(self):
+        self.a_star = self.q_22 / self.q_11
+
+
+def collision_integral_inputs(num_species, name="collision_integrals"):
+    """:returns: A dictionary from pairs ``(i, j)``, ``j >= i``, to
+        :class:`GivenPairCollisionIntegrals` that read the pair's values
+        from the array variable *name*, indexed ``[kind][pair]`` in the
+        orders of :data:`collision_integral_kinds` and
+        :func:`collision_integral_pairs`.
+    """
+    values = p.Variable(name)
+    return {
+        pair: GivenPairCollisionIntegrals(
+            *(values[kind][index]
+              for kind in range(len(collision_integral_kinds))))
+        for index, pair in enumerate(collision_integral_pairs(num_species))
+    }
+
 # }}}
 
 

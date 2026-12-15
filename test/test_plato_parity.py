@@ -1339,7 +1339,7 @@ def mole_fractions_of(case, mass_fractions):
 
 def evaluate_pair_integrals(case, i, j, heavy_temperature):
     from pymbolic import evaluate
-    integrals = case.mech.pair_collision_integrals[i][j]
+    integrals = case.mech.pair_collision_integral_fits[i, j]
     context = {
         "temperature": case.temperature((heavy_temperature,) * 3),
         "exp": np.exp, "log": np.log, "sqrt": np.sqrt,
@@ -1467,6 +1467,34 @@ def test_mixture_transport_between_table_nodes(case, heavy):
             number_density, np.atleast_1d(temperature), mole_fractions),
         rtol=bound, atol=0
     )
+
+
+table_heavy_temperatures = (
+    [state[0] for state in transport_states] + off_node_heavy_temperatures)
+
+
+@block("transport")
+@pytest.mark.parametrize("heavy", table_heavy_temperatures)
+def test_mixture_transport_from_collision_integrals(case, heavy):
+    require(case, plato_thermo=True)
+    temperature = case.temperature((heavy, 0.8 * heavy, 0.8 * heavy))
+    mass_fractions = mass_fractions_for(case, "dissociated")
+    gas = case.gas
+    integrals = gas.get_collision_integrals(temperature)
+    pairs = [
+        (gas.get_species_binary_mass_diffusivities(temperature),
+         gas.get_species_binary_mass_diffusivities_from_collision_integrals(
+             temperature, integrals)),
+        (gas.get_mixture_viscosity(temperature, mass_fractions),
+         gas.get_mixture_viscosity_from_collision_integrals(
+             temperature, mass_fractions, integrals)),
+        (gas.get_mixture_thermal_conductivities(temperature, mass_fractions),
+         gas.get_mixture_thermal_conductivities_from_collision_integrals(
+             temperature, mass_fractions, integrals)),
+    ]
+    # A* from Q22 / Q11 instead of the reduced integrals.
+    for expected, actual in pairs:
+        np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=0)
 
 
 @block("transport")

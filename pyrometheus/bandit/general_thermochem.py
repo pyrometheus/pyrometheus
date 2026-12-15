@@ -7,7 +7,8 @@ from pyrometheus.bandit.chem_expr.kinetics import (FalloffReaction,
 from pyrometheus.bandit.chem_expr.thermo import (SpeciesNASAThermo,
                                                  SpeciesVibrationalThermo)
 from pyrometheus.bandit.chem_expr.transport import (MixtureTransport,
-                                                    PairCollisionIntegrals)
+                                                    PairCollisionIntegrals,
+                                                    collision_integral_inputs)
 
 
 class BaseNamespace:
@@ -70,6 +71,13 @@ class BaseMechanism:
     param_vals: np.ndarray = np.empty(shape=(0,), dtype=np.float64)
     pair_collision_integrals: List[List[PairCollisionIntegrals]] = None
     mixture_transport: MixtureTransport = None
+    # The mixture transport in the collision integrals given as the input
+    # array ``collision_integrals[kind][pair]``
+    # (chem_expr.transport.collision_integral_inputs), for the generated
+    # ``*_from_collision_integrals`` functions.
+    collision_integral_transport: MixtureTransport = None
+    # The fits of every pair (i, j), j >= i.
+    pair_collision_integral_fits: dict = None
     mole_fraction_tolerance: float = 0.0
     # Lowest temperature [K] at which rates, equilibrium constants and
     # energy transfer are evaluated; colder temperatures are raised to it.
@@ -519,20 +527,33 @@ class BaseMechanism:
         """
         assert self.mixture_transport is None
         species = range(self.num_species)
-        upper = {
+        self.pair_collision_integral_fits = {
             (i, j): self.make_pair_collision_integrals(i, j)
             for i in species for j in species if i <= j
         }
-        self.pair_collision_integrals = [
-            [upper[min(i, j), max(i, j)] for j in species] for i in species
-        ]
-        self.mixture_transport = MixtureTransport(
-            # kg/kmol -> kg/mol, the unit the Chapman-Enskog factors use
-            molar_masses=self.molecular_weights / 1e3,
-            pair_collision_integrals=self.pair_collision_integrals,
-            temperature=self.heavy_temperature,
-            internal_specific_heats=self.make_internal_specific_heat_exprs(),
-        )
+        internal_specific_heats = self.make_internal_specific_heat_exprs()
+
+        def pair_matrix(upper):
+            return [
+                [upper[min(i, j), max(i, j)] for j in species]
+                for i in species
+            ]
+
+        def mixture_transport(pair_collision_integrals):
+            return MixtureTransport(
+                # kg/kmol -> kg/mol, the unit the Chapman-Enskog factors use
+                molar_masses=self.molecular_weights / 1e3,
+                pair_collision_integrals=pair_collision_integrals,
+                temperature=self.heavy_temperature,
+                internal_specific_heats=internal_specific_heats,
+            )
+
+        self.collision_integral_transport = mixture_transport(
+            pair_matrix(collision_integral_inputs(self.num_species)))
+        self.pair_collision_integrals = pair_matrix(
+            self.pair_collision_integral_fits)
+        self.mixture_transport = mixture_transport(
+            self.pair_collision_integrals)
 
     def make_vt_transfer(self):
         """Loop over VT-active molecules to build their pairwise
