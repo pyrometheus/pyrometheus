@@ -93,7 +93,8 @@ comes from the binary diffusivities: Plato interpolates its
 collision-integral tables linearly in temperature
 (transport_coll_int_neut.F90, ``coll_int``), while bandit evaluates the
 fits, and the two D_ij differ by 7.8e-5 at 1025 K and 1.8e-6 at 7525 K
-but by 4e-16 or less on the nodes. The parity tests use table nodes only.
+but by 4e-16 or less on the nodes. The parity tests of the fits use
+table nodes only.
 
 Plato reads the range and step of its collision-integral tables from
 the mixture file (TMIN_COLL_INT, TMAX_COLL_INT, DT_COLL_INT, by default
@@ -113,6 +114,119 @@ range, N2-O2 air and p = 1e5 Pa, the relative differences are:
 
 Mixtures with a lower TMAX_COLL_INT (for example 40000 K) also
 differ above it.
+
+Collision-integral tables
+-------------------------
+
+``PlatoMechanism(..., collision_integral_table=True)`` makes the
+generated transport use Plato's table instead of the fits: the fits are
+evaluated once at Plato's nodes (range and step from
+``collision_integral_table_range()``), and the generated
+``get_collision_integrals(temperature)`` clamps the heavy temperature to
+the table range and interpolates linearly, in the operations and order
+of ``coll_int``. Every transport function then reads its collision
+integrals from it. The integrals match Plato's to 4.4e-16 at and between
+the nodes of the recorded air5 states, against up to 2e-3 for the fits
+between nodes. A
+:class:`~pyrometheus.bandit.collision_integral_table.CollisionIntegralTable`
+in place of *True* sets another range and step. The table is generated
+for Python and C++. Fortran generation refuses it, and so does a
+mechanism without generated transport.
+
+The lookup deviates from Plato in two cases, on purpose. At the last
+node Plato reads one entry past its table with weight 0, and the lookup
+clamps the right node to the last node instead, which gives the same
+value. A NaN temperature takes node 0 and gives NaN through the
+interpolation weight, where Plato's ``MAX`` and ``MIN`` with NaN are
+unspecified.
+
+Derivatives. The looked-up integrals are piecewise linear in the heavy
+temperature, so their derivative jumps at every node (every 50 K by
+default). In an automatic-differentiation scalar the derivative is the
+slope of the interval [T_k, T_k+1) that holds the temperature: an
+interior node takes the interval on its right, and the derivative is
+zero below the table, above it and at its last node, where the
+temperature is clamped. ``get_collision_integral_slopes(temperature)``
+returns these slopes in the layout of ``get_collision_integrals``. In
+C++, ``collision_integrals_from_values_and_slopes(temperature, values,
+slopes)`` rebuilds the integrals as ``ScalarT`` from stored ``double``
+values and slopes (value + slope (Th - value of Th)), so that a caller
+that keeps the integrals between kernels gets the same derivatives as
+the lookup. It serves automatic-differentiation scalars only: the
+rebuilt value does not follow the temperature, so a caller that takes
+finite differences in double looks the integrals up again at the
+perturbed temperature. A temperature that is not finite adds no offset,
+so the rebuilt integrals stay finite at an infinite temperature. This
+guard needs IEEE semantics: a build with -ffast-math, -Ofast or
+-ffinite-math-only must not pass inf (nvcc --use_fast_math keeps it).
+Slopes exist only with a table, whose lookup is
+piecewise linear. With the fits, an automatic-differentiation scalar
+through ``get_collision_integrals`` gives the derivative.
+
+The C++ lookup finds the node from the value of the temperature. An
+automatic-differentiation ``ScalarT`` must provide ``val()``, as
+Sacado's Fad types do, nested ones included. The table and the
+interpolation are in ``double``. The functions return ``std::array``
+values and are marked only with ``PYRO_HOST_DEVICE``. pyrometheus has no
+macro that forces inlining.
+
+C++ holds the table as a function-local constant array, 0.72 MB for
+air5 (2001 nodes, 3 kinds, 15 pairs). For an A100 build, nvcc 12.8
+(sm_80, through Kokkos 5.2.1's nvcc_wrapper) places it in global memory,
+read through the read-only path, with no constant-memory section, as
+checked with ptxas and the SASS of a hegel-gpus build on Anvil. Without
+relocatable device code each translation unit that uses it in device
+code carries its own copy. The cost of the lookup depends on where the
+rows of neighbouring cells fall, which is to be measured on the A100.
+
+Each table entry is a fit evaluated in double precision. When it builds
+the table, the mechanism measures the relative error of every entry
+against the same fit expression in 40-digit mpmath
+(:func:`~pyrometheus.bandit.collision_integral_table.entry_errors`) and
+refuses the table if the largest error of a kind exceeds an a priori
+bound of the fit form. The bound counts the rounded operations of the
+fit, with interval enclosures of every intermediate on each table
+interval
+(:func:`~pyrometheus.bandit.collision_integral_table.entry_error_counts`).
+For the Laricchiuta fits of air5 on Plato's default table, with the
+pair parameters they were counted with (recorded as a SHA-256 digest of
+the parameters, ``laricchiuta_count_parameters``), it is 60 u
+for Q11 and Q22 and 440 u for B* (u = 2^-53), where the measured errors
+are 7.3 u, 5.7 u and 34 u. These counts hold for that mixture, those
+parameters and that table only. For any other the mechanism refuses a table unless
+``collision_integral_entry_error_counts`` is passed, or ``"compute"`` to
+count it when the table is built (minutes for a full table). A
+numerically less stable form of the same fits is refused. A change of
+the fit form needs a new count: the test suite reruns the count on a
+subset of the intervals and fails if the fixed bound is below it.
+
+Whether or not a table is used, the generated code also has transport
+functions that take the collision integrals as input, so that a caller
+can compute them in one kernel and apply the mixture rules in another:
+
+- ``get_collision_integrals(temperature)``: Q11 [m^2], Q22 [m^2] and B*
+  of every pair, ``[kind][pair]``, pairs (i, j) with j >= i, row by row.
+  Without a table it evaluates the fits.
+- ``get_species_binary_mass_diffusivities_from_collision_integrals(
+  temperature, collision_integrals)``
+- ``get_mixture_viscosity_from_collision_integrals(temperature,
+  mass_fractions, collision_integrals)``
+- ``get_mixture_thermal_conductivities_from_collision_integrals(
+  temperature, mass_fractions, collision_integrals)``
+
+They form A* as Q22 / Q11, as Plato does. With the integrals that
+``get_collision_integrals`` returns, they give what the functions without
+the suffix give: the same values with a table, and within 1e-14 with the
+fits, whose A* is formed from the reduced integrals. In C++ they compute
+each symmetric matrix entry once, and their conditionals convert both
+arms to ``ScalarT``, so that they compile with Sacado's Fad types, the
+thermal conductivities included. The one-call
+``get_mixture_thermal_conductivities`` keeps its conditionals as
+generated before and does not compile with Fad: automatic-differentiation
+callers use the ``_from_collision_integrals`` form. Switching the
+one-call form changes the default generated C++ text and is left open.
+
+.. automodule:: pyrometheus.bandit.collision_integral_table
 
 Building a mechanism
 --------------------

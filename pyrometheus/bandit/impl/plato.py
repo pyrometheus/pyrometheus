@@ -16,6 +16,15 @@ from pyrometheus.bandit.chem_expr.kinetics import (
 from pyrometheus.bandit.chem_expr.transport import (
     LaricchiutaParameters,
     PairCollisionIntegrals,
+    collision_integral_pairs,
+)
+from pyrometheus.bandit.collision_integral_table import (
+    CollisionIntegralTable,
+    laricchiuta_count_mixture,
+    laricchiuta_count_parameters,
+    laricchiuta_count_table,
+    laricchiuta_entry_error_counts,
+    laricchiuta_parameter_fingerprint,
 )
 from pyrometheus.bandit.chem_expr.thermo import (
     PolynomialParameters,
@@ -150,6 +159,26 @@ class PlatoMechanism(BaseMechanism):
         it, so unless it is passed it is read from the mixture file in the
         database, and is otherwise Plato's ``TMIN_RATE_DEF``
         (utils_constants.F90).
+
+    .. attribute:: collision_integral_table
+
+        A :class:`.CollisionIntegralTable` whose nodes hold the collision
+        integrals that generated transport looks up and interpolates
+        linearly, as Plato's ``coll_int`` (transport_coll_int_neut.F90), or
+        *None* to evaluate the fits at the actual temperature. Passing
+        *True* takes the range and step Plato reports
+        (``collision_integral_table_range``), so that the transport matches
+        Plato's to round-off at every temperature. A mechanism without
+        generated transport refuses a table.
+
+    .. attribute:: collision_integral_entry_error_counts
+
+        The a priori rounding bound of the table entries per kind (Q11,
+        Q22, B*) in units of the unit roundoff. By default it is
+        :data:`.laricchiuta_entry_error_counts` for the mixture and table on
+        which it was counted, and a table is refused for any other mixture
+        or table unless the counts are passed, or ``"compute"`` is passed to
+        count them when the table is built.
     """
 
     def __init__(self,
@@ -160,7 +189,9 @@ class PlatoMechanism(BaseMechanism):
                  pyro_np=np,
                  hardcode_params=True,
                  clamp_thermo_to_fit_range=True,
-                 rate_temperature_floor=None):
+                 rate_temperature_floor=None,
+                 collision_integral_table=None,
+                 collision_integral_entry_error_counts=None):
         self.hardcode_params = hardcode_params
         self.clamp_thermo_to_fit_range = clamp_thermo_to_fit_range
         if rate_temperature_floor is None:
@@ -172,11 +203,41 @@ class PlatoMechanism(BaseMechanism):
         self._build_reaction_list()
         self.make_rates(hardcode_params)
         self.make_thermo()
-        if self.has_transport():
-            self.mole_fraction_tolerance = self.namespace.__getattr__(
-                "mole_fraction_tolerance"
-            )()
-            self.make_transport()
+        try:
+            if self.has_transport():
+                self.mole_fraction_tolerance = self.namespace.__getattr__(
+                    "mole_fraction_tolerance"
+                )()
+                self._set_collision_integral_table(
+                    mixture, collision_integral_table,
+                    collision_integral_entry_error_counts)
+                self.make_transport()
+            elif collision_integral_table:
+                raise ValueError(
+                    "a collision-integral table needs generated transport, "
+                    f"which {mixture} with {transfer} does not have")
+        except ValueError:
+            # A refused table must not leave Plato's one live instance per
+            # process open.
+            self.finalize()
+            raise
+
+    def _set_collision_integral_table(self, mixture, table, counts):
+        if table is True:
+            table = CollisionIntegralTable(
+                *self.namespace.__getattr__("collision_integral_table_range")()
+            )
+        self.collision_integral_table = table or None
+        # The fixed counts hold for the mixture, the pair parameters and
+        # the table they were counted on.
+        if (counts is None and mixture == laricchiuta_count_mixture
+                and table == laricchiuta_count_table
+                and laricchiuta_parameter_fingerprint(
+                    self._laricchiuta_parameters(i, j)
+                    for i, j in collision_integral_pairs(self.num_species))
+                == laricchiuta_count_parameters):
+            counts = laricchiuta_entry_error_counts
+        self.collision_integral_entry_error_counts = counts
 
     def finalize(self):
         self.namespace.finalize()
@@ -831,11 +892,17 @@ class PlatoMechanism(BaseMechanism):
             for partner_index in range(species_index, self.num_species)
         )
 
-    def make_pair_collision_integrals(
-            self, species_index, partner_index) -> PairCollisionIntegrals:
-        well_depth, sigma_squared, coefficients = self.namespace.__getattr__(
+    def _laricchiuta_parameters(self, species_index, partner_index):
+        """:returns: Plato's ``(well_depth, sigma_squared, coefficients)``
+        of the pair."""
+        return self.namespace.__getattr__(
             "laricchiuta_parameters", species_index + 1, partner_index + 1
         )
+
+    def make_pair_collision_integrals(
+            self, species_index, partner_index) -> PairCollisionIntegrals:
+        well_depth, sigma_squared, coefficients = (
+            self._laricchiuta_parameters(species_index, partner_index))
         return PairCollisionIntegrals(
             parameters=LaricchiutaParameters(
                 well_depth=well_depth,

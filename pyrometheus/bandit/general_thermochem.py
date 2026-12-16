@@ -6,8 +6,19 @@ from pyrometheus.bandit.chem_expr.kinetics import (FalloffReaction,
                                                    RateCoefficient)
 from pyrometheus.bandit.chem_expr.thermo import (SpeciesNASAThermo,
                                                  SpeciesVibrationalThermo)
-from pyrometheus.bandit.chem_expr.transport import (MixtureTransport,
-                                                    PairCollisionIntegrals)
+from pyrometheus.bandit.chem_expr.transport import (
+    GivenPairCollisionIntegrals,
+    MixtureTransport,
+    PairCollisionIntegrals,
+    collision_integral_inputs,
+)
+from pyrometheus.bandit.collision_integral_table import (
+    CollisionIntegralTable,
+    check_entry_errors,
+    entry_error_counts,
+    entry_errors,
+    tabulate,
+)
 
 
 class BaseNamespace:
@@ -68,8 +79,33 @@ class BaseMechanism:
         shape=(0,), dtype=object
     )
     param_vals: np.ndarray = np.empty(shape=(0,), dtype=np.float64)
-    pair_collision_integrals: List[List[PairCollisionIntegrals]] = None
+    # What the mixture transport reads: the fits, or with a table the
+    # input array collision_integrals (GivenPairCollisionIntegrals).
+    pair_collision_integrals: List[List[Union[
+        PairCollisionIntegrals, GivenPairCollisionIntegrals]]] = None
     mixture_transport: MixtureTransport = None
+    # The mixture transport in the collision integrals given as the input
+    # array ``collision_integrals[kind][pair]``
+    # (chem_expr.transport.collision_integral_inputs), for the generated
+    # ``*_from_collision_integrals`` functions.
+    collision_integral_transport: MixtureTransport = None
+    # With a table, the collision integrals of the mixture transport are
+    # looked up in it, as Plato does, instead of evaluated from their fits
+    # (see make_transport). None evaluates the fits.
+    collision_integral_table: CollisionIntegralTable = None
+    # A priori bounds of the table entries of this mechanism's fit form,
+    # per kind (Q11, Q22, B*), in units of the unit roundoff. A table
+    # needs them (collision_integral_table.entry_error_counts). "compute"
+    # counts them for this mechanism's pairs and table when the table is
+    # built, which takes minutes for a full table.
+    collision_integral_entry_error_counts: Union[
+        Tuple[float, ...], str] = None
+    # The fits of every pair (i, j), j >= i, whether or not a table is used.
+    pair_collision_integral_fits: dict = None
+    # With a table: the fits at its nodes, (num_nodes, 3, num_pairs), and
+    # the measured relative rounding error of the entries per kind.
+    collision_integral_values: np.ndarray = None
+    collision_integral_entry_errors: np.ndarray = None
     mole_fraction_tolerance: float = 0.0
     # Lowest temperature [K] at which rates, equilibrium constants and
     # energy transfer are evaluated; colder temperatures are raised to it.
@@ -516,23 +552,83 @@ class BaseMechanism:
         mixture transport expressions, by invoking
         :class:`BaseMechanism.make_pair_collision_integrals` and
         :class:`BaseMechanism.make_internal_specific_heat_exprs`.
+
+        With a :attr:`collision_integral_table`, the fits are tabulated
+        at its nodes, and the mixture transport reads the collision
+        integrals from the input array ``collision_integrals``, which
+        generated code fills from the table. The table is refused if an
+        entry's rounding error exceeds
+        :attr:`collision_integral_entry_error_counts`.
         """
         assert self.mixture_transport is None
         species = range(self.num_species)
-        upper = {
+        self.pair_collision_integral_fits = {
             (i, j): self.make_pair_collision_integrals(i, j)
             for i in species for j in species if i <= j
         }
-        self.pair_collision_integrals = [
-            [upper[min(i, j), max(i, j)] for j in species] for i in species
-        ]
-        self.mixture_transport = MixtureTransport(
-            # kg/kmol -> kg/mol, the unit the Chapman-Enskog factors use
-            molar_masses=self.molecular_weights / 1e3,
-            pair_collision_integrals=self.pair_collision_integrals,
-            temperature=self.heavy_temperature,
-            internal_specific_heats=self.make_internal_specific_heat_exprs(),
-        )
+        internal_specific_heats = self.make_internal_specific_heat_exprs()
+
+        def pair_matrix(upper):
+            return [
+                [upper[min(i, j), max(i, j)] for j in species]
+                for i in species
+            ]
+
+        def mixture_transport(pair_collision_integrals):
+            return MixtureTransport(
+                # kg/kmol -> kg/mol, the unit the Chapman-Enskog factors use
+                molar_masses=self.molecular_weights / 1e3,
+                pair_collision_integrals=pair_collision_integrals,
+                temperature=self.heavy_temperature,
+                internal_specific_heats=internal_specific_heats,
+            )
+
+        inputs = pair_matrix(collision_integral_inputs(self.num_species))
+        self.collision_integral_transport = mixture_transport(inputs)
+        if self.collision_integral_table is None:
+            self.pair_collision_integrals = pair_matrix(
+                self.pair_collision_integral_fits)
+            self.mixture_transport = mixture_transport(
+                self.pair_collision_integrals)
+        else:
+            self.make_collision_integral_table()
+            self.pair_collision_integrals = inputs
+            self.mixture_transport = self.collision_integral_transport
+
+    def make_collision_integral_table(self):
+        """Tabulate the fits of :attr:`pair_collision_integral_fits` at the
+        nodes of :attr:`collision_integral_table` into
+        :attr:`collision_integral_values`, shape ``(num_nodes, 3,
+        num_pairs)``, and their measured rounding errors into
+        :attr:`collision_integral_entry_errors`. Raises
+        :class:`ValueError` if a measured error exceeds its a priori
+        bound.
+        """
+        if self.collision_integral_entry_error_counts is None:
+            raise ValueError(
+                "a collision-integral table needs the a priori rounding "
+                "bound of the fit form for these pairs and this table "
+                "(collision_integral_entry_error_counts): compute it with "
+                "collision_integral_table.entry_error_counts and pass it, "
+                'or pass "compute"'
+            )
+        table = self.collision_integral_table
+        fits = self.pair_collision_integral_fits
+        if isinstance(self.collision_integral_entry_error_counts, str):
+            if self.collision_integral_entry_error_counts != "compute":
+                raise ValueError(
+                    "collision_integral_entry_error_counts must be counts "
+                    'per kind or "compute", got '
+                    f"{self.collision_integral_entry_error_counts!r}")
+            self.collision_integral_entry_error_counts = tuple(
+                entry_error_counts(table, fits, self.heavy_temperature))
+        self.collision_integral_values = tabulate(
+            table, fits, self.heavy_temperature)
+        self.collision_integral_entry_errors = entry_errors(
+            table, fits, self.heavy_temperature,
+            self.collision_integral_values)
+        check_entry_errors(self.collision_integral_entry_errors,
+                           self.collision_integral_entry_error_counts)
 
     def make_vt_transfer(self):
         """Loop over VT-active molecules to build their pairwise

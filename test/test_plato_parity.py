@@ -56,10 +56,13 @@ class PlatoSpec:
     mixture: str
     reaction_set: str
     transfer: str
+    # Look the collision integrals up in Plato's table, as Plato does.
+    collision_integral_table: bool = False
 
     @property
     def label(self):
-        return f"{self.reaction_set}-{self.transfer}"
+        table = "-table" if self.collision_integral_table else ""
+        return f"{self.reaction_set}-{self.transfer}{table}"
 
     @property
     def is_ionized(self):
@@ -76,6 +79,9 @@ cases = [
         ("air11", "air11_park93"),
     ]
     for transfer in ["empty", "TTv", "TTvTe"]
+] + [
+    PlatoSpec("air5", "air5", transfer, collision_integral_table=True)
+    for transfer in ["empty", "TTv"]
 ]
 
 
@@ -198,7 +204,8 @@ def case(request):
     spec = request.param
     mech = PlatoMechanism(
         spec.mixture, spec.reaction_set, spec.transfer,
-        plato_db_path()
+        plato_db_path(),
+        collision_integral_table=spec.collision_integral_table,
     )
     yield PlatoCase(spec=spec, mech=mech, gas=make_generated_gas(mech))
     mech.finalize()
@@ -1339,7 +1346,7 @@ def mole_fractions_of(case, mass_fractions):
 
 def evaluate_pair_integrals(case, i, j, heavy_temperature):
     from pymbolic import evaluate
-    integrals = case.mech.pair_collision_integrals[i][j]
+    integrals = case.mech.pair_collision_integral_fits[i, j]
     context = {
         "temperature": case.temperature((heavy_temperature,) * 3),
         "exp": np.exp, "log": np.log, "sqrt": np.sqrt,
@@ -1467,6 +1474,187 @@ def test_mixture_transport_between_table_nodes(case, heavy):
             number_density, np.atleast_1d(temperature), mole_fractions),
         rtol=bound, atol=0
     )
+
+
+def require_collision_integral_table(case):
+    if not case.spec.collision_integral_table:
+        pytest.skip("evaluates the fits, not Plato's table")
+
+
+table_heavy_temperatures = (
+    [state[0] for state in transport_states] + off_node_heavy_temperatures)
+
+
+@block("transport")
+@pytest.mark.parametrize("heavy", table_heavy_temperatures)
+def test_tabulated_collision_integrals_match_plato(case, heavy):
+    require(case, plato_thermo=True)
+    require_collision_integral_table(case)
+    actual = np.asarray(
+        case.gas.get_collision_integrals(case.temperature((heavy,) * 3)))
+    for pair, (i, j) in enumerate(heavy_pairs(case)):
+        expected = case.oracle.collision_integrals(i + 1, j + 1, heavy)
+        for kind, name in enumerate(("q_11", "q_22", "b_star")):
+            assert actual[kind, pair] == pytest.approx(
+                expected[name], rel=1e-14, abs=0), (i, j, name)
+
+
+@block("transport")
+@pytest.mark.parametrize("heavy", off_node_heavy_temperatures)
+def test_tabulated_mixture_transport_matches_plato_between_nodes(case, heavy):
+    # The same states as test_mixture_transport_between_table_nodes, held
+    # to the tolerances of the tests on the table nodes.
+    require(case, plato_thermo=True)
+    require_collision_integral_table(case)
+    temperature = case.temperature((heavy, 0.8 * heavy, 0.8 * heavy))
+    mass_fractions = mass_fractions_for(case, "dissociated")
+    mole_fractions = mole_fractions_of(case, mass_fractions)
+    number_density = plato_number_density(case, temperature, mole_fractions)
+    assert case.gas.get_mixture_viscosity(
+        temperature, mass_fractions
+    ) == pytest.approx(case.oracle.viscosity(
+        number_density, np.atleast_1d(temperature), mole_fractions
+    ), rel=1e-11, abs=0)
+    np.testing.assert_allclose(
+        np.atleast_1d(case.gas.get_mixture_thermal_conductivities(
+            temperature, mass_fractions)),
+        case.oracle.thermal_conductivities(
+            number_density, np.atleast_1d(temperature), mole_fractions),
+        rtol=1e-11, atol=0
+    )
+
+
+def plato_table_lookup(values, minimum, maximum, step, heavy):
+    """Plato's ``coll_int`` (transport_coll_int_neut.F90) on the node
+    values *values*, ``[node][kind][pair]``, written out independently
+    of the generated code.
+    """
+    heavy = np.asarray(heavy, dtype=np.float64)
+    clamped = np.minimum(np.maximum(heavy, minimum), maximum)
+    position = (clamped - minimum) * (1.0 / step)
+    last = values.shape[0] - 1
+    left = np.where(position >= 0.0, np.where(position <= last, position, last),
+                    0.0).astype(np.int64)
+    right = np.minimum(left + 1, last)
+    weight = (clamped - (minimum + left * step)) * (1.0 / step)
+    lower, upper = values[left], values[right]
+    return np.moveaxis(lower + (upper - lower) * weight[..., None, None],
+                       0, -1)
+
+
+def test_collision_integral_lookup_follows_plato(case):
+    require_collision_integral_table(case)
+    table = case.mech.collision_integral_table
+    # Below, on and between the nodes, at the ends and above the range,
+    # and a NaN temperature, which must stay NaN.
+    heavy = np.array([
+        50.0, 199.5, 200.0, 225.0, 300.0, 1025.0, 5049.999, 15025.0,
+        100150.0, 100200.0, 100200.5, 1.5e5, np.nan,
+    ])
+    temperature = case.temperature((heavy, 0.8 * heavy, 0.8 * heavy))
+    expected = plato_table_lookup(
+        case.mech.collision_integral_values, table.minimum_temperature,
+        table.maximum_temperature, table.temperature_step, heavy)
+    actual = np.asarray(case.gas.get_collision_integrals(temperature))
+    np.testing.assert_array_equal(actual, expected)
+    assert np.all(np.isnan(actual[..., -1]))
+    np.testing.assert_array_equal(
+        actual[..., 0], case.mech.collision_integral_values[0])
+    np.testing.assert_array_equal(
+        actual[..., -2], case.mech.collision_integral_values[-1])
+
+
+def test_collision_integral_table_holds_the_fits(case):
+    require_collision_integral_table(case)
+    from pymbolic import evaluate
+    nodes = case.mech.collision_integral_table.node_temperatures()
+    context = {
+        "temperature": case.temperature((nodes, nodes, nodes)),
+        "exp": np.exp, "log": np.log, "sqrt": np.sqrt,
+    }
+    for pair, (i, j) in enumerate(heavy_pairs(case)):
+        fits = case.mech.pair_collision_integral_fits[i, j]
+        for kind, name in enumerate(("q_11", "q_22", "b_star")):
+            np.testing.assert_array_equal(
+                case.mech.collision_integral_values[:, kind, pair],
+                evaluate(getattr(fits, name), context))
+
+
+def test_collision_integral_table_entry_errors(case):
+    # The entries round within their a priori count, and by at least one
+    # unit in the last place somewhere: the mpmath comparison sees the
+    # rounding. On macOS arm64 they were 7.3, 5.7 and 34 u, and a
+    # platform's exp and log may change them within the count.
+    require_collision_integral_table(case)
+    from pyrometheus.bandit.collision_integral_table import unit_roundoff
+    errors = case.mech.collision_integral_entry_errors / unit_roundoff
+    assert np.all(errors <= case.mech.collision_integral_entry_error_counts)
+    assert np.all(errors >= 1)
+
+
+@pytest.mark.parametrize("heavy", [
+    50.0, 200.0, 325.0, 1000.0, 1010.0, 9255.0, 100175.0, 100200.0, 1.5e5])
+def test_collision_integral_slopes(case, heavy):
+    # The slope of the interval the lookup uses: the right one at an
+    # interior node, zero at the last node and outside the table. Away
+    # from the nodes it is the central difference of the lookup.
+    require_collision_integral_table(case)
+    table = case.mech.collision_integral_table
+    values = case.mech.collision_integral_values
+    gas = case.gas
+    slopes = np.asarray(gas.get_collision_integral_slopes(
+        case.temperature((heavy,) * 3)))
+    inside = table.minimum_temperature <= heavy < table.maximum_temperature
+    if inside:
+        left = int((heavy - table.minimum_temperature)
+                   * (1.0 / table.temperature_step))
+        expected = (values[left + 1] - values[left]) * (
+            1.0 / table.temperature_step)
+    else:
+        expected = np.zeros(values.shape[1:])
+    np.testing.assert_array_equal(slopes, expected)
+    nodes = table.node_temperatures()
+    if inside and np.min(np.abs(nodes - heavy)) > 1.0:
+        step = 1e-3
+        difference = (
+            np.asarray(gas.get_collision_integrals(
+                case.temperature((heavy + step,) * 3)))
+            - np.asarray(gas.get_collision_integrals(
+                case.temperature((heavy - step,) * 3)))) / (2 * step)
+        # The lookup is linear inside an interval, so only rounding
+        # separates the difference from the slope.
+        for kind in range(len(slopes)):
+            np.testing.assert_allclose(
+                slopes[kind], difference[kind], rtol=1e-6,
+                atol=1e-6 * np.abs(slopes[kind]).max())
+
+
+@block("transport")
+@pytest.mark.parametrize("heavy", table_heavy_temperatures)
+def test_mixture_transport_from_collision_integrals(case, heavy):
+    require(case, plato_thermo=True)
+    temperature = case.temperature((heavy, 0.8 * heavy, 0.8 * heavy))
+    mass_fractions = mass_fractions_for(case, "dissociated")
+    gas = case.gas
+    integrals = gas.get_collision_integrals(temperature)
+    pairs = [
+        (gas.get_species_binary_mass_diffusivities(temperature),
+         gas.get_species_binary_mass_diffusivities_from_collision_integrals(
+             temperature, integrals)),
+        (gas.get_mixture_viscosity(temperature, mass_fractions),
+         gas.get_mixture_viscosity_from_collision_integrals(
+             temperature, mass_fractions, integrals)),
+        (gas.get_mixture_thermal_conductivities(temperature, mass_fractions),
+         gas.get_mixture_thermal_conductivities_from_collision_integrals(
+             temperature, mass_fractions, integrals)),
+    ]
+    for expected, actual in pairs:
+        if case.spec.collision_integral_table:
+            # The same expressions of the same looked-up values.
+            np.testing.assert_array_equal(actual, expected)
+        else:
+            # A* from Q22 / Q11 instead of the reduced integrals.
+            np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=0)
 
 
 @block("transport")
