@@ -665,7 +665,17 @@ class ElectronHeavyEnergyTransfer:
 
         Per electron-neutral interaction, Q(1,1) [m^2] at the nodes,
         read linearly at the electron temperature clamped to the table.
+
+    .. attribute:: debye_length, reduced_temperature
+
+        The bounded stages as conditional expressions. Generated code
+        that must not branch on a scalar type in an expression (C++ with
+        automatic differentiation) forms them from
+        ``unbounded_debye_length`` and ``debye_length_cap``, and from
+        ``unbounded_reduced_temperature`` and
+        ``reduced_temperature_minimum``.
     """
+    reduced_temperature_minimum = _reduced_temperature_minimum
     electron_temperature: p.ExpressionNode
     table_minimum: float
     table_maximum: float
@@ -677,7 +687,10 @@ class ElectronHeavyEnergyTransfer:
     tolerant_mole_fractions: List[p.ExpressionNode]
     number_density: p.ExpressionNode
     debye_length: p.ExpressionNode
+    unbounded_debye_length: p.ExpressionNode
+    debye_length_cap: p.ExpressionNode
     reduced_temperature: p.ExpressionNode
+    unbounded_reduced_temperature: p.ExpressionNode
     log_reduced_temperature: p.ExpressionNode
     electron_ion_q11: p.ExpressionNode
     relaxation_frequency: p.ExpressionNode
@@ -757,7 +770,8 @@ def _coulomb_stages(electron_index, electron_ion_species, th, te):
         (_plato_pi * debye_length * debye_length)
         / (reduced_temperature * reduced_temperature)
     ) * exp(a[0] * l4 + a[1] * l3 + a[2] * l2 + a[3] * l1 + a[4])
-    return shielded, reduced, coulomb
+    return (shielded, unbounded_debye, debye_cap, reduced,
+            unbounded_reduced, coulomb)
 
 
 def make_electron_heavy_energy_transfer(
@@ -771,7 +785,9 @@ def make_electron_heavy_energy_transfer(
         electron_temperature: p.ExpressionNode,
         table: Dict) -> ElectronHeavyEnergyTransfer:
     """:returns: Plato's TE term for singly charged cations (``Zh_max``
-    of 1), with its operation order: the mole fractions of
+    of 1), with the grouping of its operations (a code printer that drops
+    redundant parentheses may regroup them to round-off): the mole
+    fractions of
     get_comp_mole_fractions_from_dens (thermo_query.F90:465-496), the
     tolerance of comp_tol (utils_fun.F90:114-141), the number density of
     get_nb_density (thermo_query.F90:104-114), the Debye length of
@@ -786,8 +802,8 @@ def make_electron_heavy_energy_transfer(
     weight, fractions, tolerant_sum, tolerant, density_of_particles = (
         _composition_stages(molecular_weights, electron_index,
                             mole_fraction_tolerance, th, te))
-    shielded, reduced, coulomb = _coulomb_stages(
-        electron_index, electron_ion_species, th, te)
+    (shielded, unbounded_debye, debye_cap, reduced, unbounded_reduced,
+     coulomb) = _coulomb_stages(electron_index, electron_ion_species, th, te)
     neutral_terms = [
         electron_neutral_q11[k]
         * (number_density * mole_fractions[c]) / component_masses[c]
@@ -822,7 +838,10 @@ def make_electron_heavy_energy_transfer(
         tolerant_mole_fractions=tolerant,
         number_density=density_of_particles,
         debye_length=shielded,
+        unbounded_debye_length=unbounded_debye,
+        debye_length_cap=debye_cap,
         reduced_temperature=reduced,
+        unbounded_reduced_temperature=unbounded_reduced,
         log_reduced_temperature=log(reduced_temperature),
         electron_ion_q11=coulomb,
         relaxation_frequency=frequency,

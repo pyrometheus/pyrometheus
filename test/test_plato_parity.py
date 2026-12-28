@@ -1193,6 +1193,8 @@ def test_vibrational_energy_source_is_plato_tv_source(
         + gas.get_cv_energy_transfer_source(
             5e-2, temperature, mass_fractions)
         + electron_terms(case, 5e-2, temperature, mass_fractions),
+        # The ionized source sums its four terms in Plato's row order,
+        # electron terms first, which this sum regroups to round-off
         rel=1e-14
     )
     assert actual == pytest.approx(

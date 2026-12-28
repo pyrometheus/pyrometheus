@@ -180,6 +180,7 @@ ionized_source_tpl = Template("""
     maximum = float_to_cpp(te.table_maximum)
     inverse_step = float_to_cpp(te.table_inverse_step)
     step = float_to_cpp(te.table_step)
+    reduced_minimum = float_to_cpp(te.reduced_temperature_minimum)
 %>
     using ElectronNeutralT = std::array<ScalarT, ${te.num_electron_neutral}>;
 
@@ -276,10 +277,20 @@ ionized_source_tpl = Template("""
             ${cgm(at_rate(te.number_density))};
         const ElectronNeutralT electron_neutral_q11 =
             get_electron_neutral_collision_integrals(${rate_temperature});
-        const ScalarT debye_length =
-            ${cgm(at_rate(te.debye_length))};
-        const ScalarT reduced_temperature =
-            ${cgm(at_rate(te.reduced_temperature))};
+        // min(Ds0, cap) and max(Tse, TS_MIN) of Plato with a branch on
+        // the value, not a conditional expression on ScalarT
+        const ScalarT unbounded_debye_length =
+            ${cgm(at_rate(te.unbounded_debye_length))};
+        const ScalarT debye_length_cap =
+            ${cgm(at_rate(te.debye_length_cap))};
+        ScalarT debye_length = unbounded_debye_length;
+        if (debye_length_cap < unbounded_debye_length)
+            debye_length = debye_length_cap;
+        const ScalarT unbounded_reduced_temperature =
+            ${cgm(at_rate(te.unbounded_reduced_temperature))};
+        ScalarT reduced_temperature = unbounded_reduced_temperature;
+        if (unbounded_reduced_temperature < ${reduced_minimum})
+            reduced_temperature = ScalarT(${reduced_minimum});
         const ScalarT log_reduced_temperature =
             ${cgm(at_rate(te.log_reduced_temperature))};
         const ScalarT electron_ion_q11 =

@@ -114,6 +114,8 @@ ionized_source_tpl = Template("""
             electron < ${t_min}, ${t_min},
             self.pyro_np.where(electron > ${t_max}, ${t_max}, electron))
         position = (clamped - ${t_min}) * ${inverse_step}
+        # A temperature that is not a number takes node 0, as in C++
+        position = self.pyro_np.where(position >= 0.0, position, 0.0)
         left = self.pyro_np.minimum(
             self.pyro_np.floor(position), ${last_node}).astype(int)
         right = self.pyro_np.minimum(left + 1, ${last_node})

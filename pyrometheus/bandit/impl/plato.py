@@ -861,10 +861,18 @@ class PlatoMechanism(BaseMechanism):
         """
         if not self.has_charged_species():
             return
-        data = self.namespace.electron_heavy_transfer_data()
-        self.species_charges = np.array(data["charges"], dtype=int)
+        # Plato's naming: the electron em, a singly charged cation with a
+        # trailing p (Zh_max of 1, which the TE data below confirms)
+        self.species_charges = np.array([
+            -1 if name == "em" else (1 if name.endswith("p") else 0)
+            for name in self.species_names], dtype=int)
         if not self.has_ionized_ttv_source():
             return
+        data = self.namespace.electron_heavy_transfer_data()
+        if list(data["charges"]) != list(self.species_charges):
+            raise ValueError(
+                f"Plato's charges {list(data['charges'])} differ from those "
+                f"of the species names {list(self.species_charges)}")
         # Ef per kmol, (hf_ref - R T_REF) M (Plato's Ef, thermo_initialize
         # .F90), over the heavy species of each side
         formation = self.standard_energy_of_formation * self.molecular_weights
@@ -1019,6 +1027,9 @@ class PlatoMechanism(BaseMechanism):
             self.translational_rotational_specific_heat_cv
             - 1.5 * specific_gas_constants
         )
+        # The electron has no rotation, and in TTv its translation is at
+        # Te, so nothing of it is left at Th
+        rotational[self._electron_species_at_last_temperature()] = 0.0
         if self.num_temp == 1:
             vibronic = [
                 self.species_nasa_thermo_polynomials[i].cp_poly.expr

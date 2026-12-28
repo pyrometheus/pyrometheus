@@ -61,15 +61,33 @@ table there, with weight 0), and a temperature that is not a number takes node
 
 - The added functions are generated only for a mechanism with charged species
   in `TTv`. A neutral mechanism gets the code of before, byte for byte.
-- The functions stay templated on `ScalarT` and callable on a device. The table
-  lookup finds the node from the value of the temperature (`x.val()` for an
-  automatic-differentiation scalar) and uses no conditional expression on
-  `ScalarT`. The other conditionals are those bandit already writes.
+- The functions stay templated on `ScalarT` and callable on a device. The TE
+  functions use no conditional expression on `ScalarT`. The table lookup
+  finds the node from the value of the temperature (`x.val()` for an
+  automatic-differentiation scalar), and the bounds of the Debye length and
+  of the reduced temperature are `if` statements. The conditionals of the
+  NASA polynomials at `Te`, used by the equilibrium constants, are those
+  bandit already writes for every temperature. `test/test_cpp_bandit_ionized.py`
+  checks the TE text for `?` and, with Sacado's headers given in
+  `PYROMETHEUS_SACADO_INCLUDE`, builds TE with `Sacado::Fad::SFad` and
+  compares its values with the double ones and its slopes with central
+  differences.
+- The table is a function-local `static constexpr` array, as in bandit's
+  collision-integral table. A device compile (nvcc, hipcc) has not been run.
+- The source from production rates evaluates the rates of progress again.
+  A caller that has them calls
+  `get_vibrational_energy_source_from_rates_of_progress`.
 - Fortran: an ionized multi-temperature mechanism is not generated, the
-  generator stops with the reason. The one-temperature form still is.
+  generator stops with the reason. The one-temperature form still is. No
+  user of bandit generates Fortran for ionized mixtures (hegel-gpus takes
+  the C++ header).
+- Plato's library data is read only for an ionized `TTv` mechanism. Other
+  charged mechanisms take the charges from Plato's species names, which
+  the library charges are checked against in `TTv`.
 - The test recordings of air11 (`test/data/plato`) get the new calls only, no
   recorded answer changes. The TE data and the nitrogen5 recording come from
   the database a74c3fb with Plato's Python interface 708bc5b, inside the NASA
   fits. Above the fits that interface continues the fits differently from
   Plato's NASA build, so a live run there fails for air11 the tests that fail
-  for air5 already.
+  for air5 already. They are not marked, as for air5: the recordings, made
+  with a Plato that continues the fits as the NASA build does, pass.
