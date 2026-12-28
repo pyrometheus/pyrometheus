@@ -128,6 +128,16 @@ class RecordingThermochemistry:
         self._cassette["calls"][key] = _encode(result)
         return result
 
+    def electron_heavy_transfer_data(self):
+        """Plato's TE data, which its library holds outside the Python
+        interface (:mod:`pyrometheus.bandit.impl.plato_library`)."""
+        from pyrometheus.bandit.impl.plato_library import (
+            electron_heavy_transfer_data)
+        result = electron_heavy_transfer_data()
+        key = _call_key("electron_heavy_transfer_data", (), {})
+        self._cassette["calls"][key] = _encode(result)
+        return result
+
     def _save(self):
         if not self._cassette["calls"] and not self._cassette["attributes"]:
             return
@@ -189,6 +199,9 @@ class ReplayingThermochemistry:
 
     def get_source(self, partial_densities, temperature):
         return self._replay("get_source", (partial_densities, temperature), {})
+
+    def electron_heavy_transfer_data(self):
+        return self._replay("electron_heavy_transfer_data", (), {})
 
     def _replay(self, name, args, kwargs):
         key = _call_key(name, args, kwargs)

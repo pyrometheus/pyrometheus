@@ -129,6 +129,17 @@ class Plato(BaseNamespace):
     def nonequil_thermo(self):
         return self.thermochem.vt_active
 
+    def electron_heavy_transfer_data(self):
+        """:returns: The data of Plato's TE term that its Python interface
+        does not export (:func:`plato_library.electron_heavy_transfer_data`),
+        from a recording of Plato where one stands in for it.
+        """
+        if hasattr(type(self.thermochem), "electron_heavy_transfer_data"):
+            return self.thermochem.electron_heavy_transfer_data()
+        from pyrometheus.bandit.impl.plato_library import (
+            electron_heavy_transfer_data)
+        return electron_heavy_transfer_data()
+
 
 class PlatoMechanism(BaseMechanism):
     """
@@ -172,6 +183,7 @@ class PlatoMechanism(BaseMechanism):
         self._build_reaction_list()
         self.make_rates(hardcode_params)
         self.make_thermo()
+        self.make_electron_energy_transfer()
         if self.has_transport():
             self.mole_fraction_tolerance = self.namespace.__getattr__(
                 "mole_fraction_tolerance"
@@ -195,6 +207,15 @@ class PlatoMechanism(BaseMechanism):
         rxn_label = _reaction_dict[rxn_type]
         method_name = f"get_{rxn_label}_{rxn_access}"
         return self.namespace.__getattr__(method_name, rxn_index)
+
+    def _electrons(self, count):
+        """:returns: The index of the free electron *count* times, or no
+        index for a mixture without it (Plato's getters of the electron
+        kinds leave the electron out).
+        """
+        if "em" not in self.namespace.species_names:
+            return []
+        return [self.namespace.species_names.index("em")] * count
 
     def _build_reaction_list(self):
         self._reactions = []
@@ -269,11 +290,13 @@ class PlatoMechanism(BaseMechanism):
                 rxn_type="electron_impact_dissociation",
                 rxn_index=r,
             )
+            # AB + em = A + B + em (kinetics_source.F90:368-383)
             self._reactions.append({
                 "type": "de",
                 "plato_index": r,
-                "reactant_species": [i - 1],
-                "product_species": [j - 1, k - 1],
+                "reactant_species": [i - 1] + self._electrons(1),
+                "product_species": [j - 1, k - 1] + self._electrons(1),
+                "equilibrium_species": ([i - 1], [j - 1, k - 1]),
                 "partners": [],
                 "arrhenius": (a, b, c),
                 "reversible": True,
@@ -294,11 +317,13 @@ class PlatoMechanism(BaseMechanism):
                 rxn_type="electron_impact_ionization",
                 rxn_index=r
             )
+            # A + em = A+ + em + em (kinetics_source.F90:402-416)
             self._reactions.append({
                 "type": "ie",
                 "plato_index": r,
-                "reactant_species": [i - 1],
-                "product_species": [j - 1],
+                "reactant_species": [i - 1] + self._electrons(1),
+                "product_species": [j - 1] + self._electrons(2),
+                "equilibrium_species": ([i - 1], self._electrons(1) + [j - 1]),
                 "partners": [],
                 "arrhenius": (a, b, c),
                 "reversible": True,
@@ -319,11 +344,14 @@ class PlatoMechanism(BaseMechanism):
                 rxn_type="associative_ionization",
                 rxn_index=r
             )
+            # A + B = AB+ + em (kinetics_source.F90:458-473)
             self._reactions.append({
                 "type": "ai",
                 "plato_index": r,
                 "reactant_species": [i - 1, j - 1],
-                "product_species": [k - 1],
+                "product_species": [k - 1] + self._electrons(1),
+                "equilibrium_species": (
+                    [i - 1, j - 1], self._electrons(1) + [k - 1]),
                 "partners": [],
                 "arrhenius": (a, b, c),
                 "reversible": True,
@@ -375,11 +403,35 @@ class PlatoMechanism(BaseMechanism):
             else 0
             for species_index in range(self.num_species)
         ])
-        return (
+        cv = (
             0.5
             * (3 + rotational_degrees_of_freedom)
             * specific_gas_constant
         )
+        # With more temperatures Plato books the electron's translation to
+        # the last one, so its heat capacity at Th is 0
+        # (get_Cv_mat_unit_mass, nasa_thermo_prop_species_mass.F90:218-221)
+        cv[self._electron_species_at_last_temperature()] = 0.0
+        return cv
+
+    def _electron_species_at_last_temperature(self):
+        """:returns: The index of the free electron in a list, when its
+        translation is booked to the electron temperature as in Plato, or
+        an empty list. Generated for TTv only, where the electron
+        temperature is Tv: with TTvTe bandit keeps the electron at Th.
+        """
+        return self._electrons(1) if self.has_ionized_ttv_source() else []
+
+    @property
+    def electron_translational_specific_heat_cv(self):
+        """:returns: 3/2 R_e [J/(kg K)], the heat capacity of the free
+        electron's translation, which Plato's ``Cv_tr_rot`` of the
+        electron is.
+        """
+        electron = self._electrons(1)[0]
+        # The operations of translational_rotational_specific_heat_cv
+        return 0.5 * 3 * (
+            self.namespace.gas_constant / self.molecular_weights[electron])
 
     @property
     def translational_rotational_specific_heat_cp(self):
@@ -388,10 +440,13 @@ class PlatoMechanism(BaseMechanism):
             self.namespace.gas_constant
             / self.molecular_weights
         )
-        return (
+        cp = (
             self.translational_rotational_specific_heat_cv
             + specific_gas_constant
         )
+        # Plato's get_species_cp of the electron at Th is 0 as well
+        cp[self._electron_species_at_last_temperature()] = 0.0
+        return cp
 
     @property
     def standard_enthalpy_of_formation(self):
@@ -517,17 +572,19 @@ class PlatoMechanism(BaseMechanism):
     def production_balance(
             self, species_index: int
     ) -> Tuple[Tuple[List[int], List[int]], Tuple[List[int], List[int]]]:
-        fwd_set, rev_set = self.participation_set(species_index)
-        # Count actual occurrences: homoatomic dissociation (e.g. N2->N+N)
-        # gives stoich 2
-        stoich_fwd = [
-            self._reactions[r]["reactant_species"].count(species_index)
-            for r in fwd_set
-        ]
-        stoich_rev = [
-            self._reactions[r]["product_species"].count(species_index)
-            for r in rev_set
-        ]
+        # Net occurrences: homoatomic dissociation (e.g. N2->N+N) gives
+        # stoich 2, and the electron that electron-impact reactions carry
+        # on both sides cancels (once in De, once of two in Ie).
+        fwd_set, rev_set, stoich_fwd, stoich_rev = [], [], [], []
+        for r, rxn in enumerate(self._reactions):
+            net = (rxn["product_species"].count(species_index)
+                   - rxn["reactant_species"].count(species_index))
+            if net < 0:
+                fwd_set.append(r)
+                stoich_fwd.append(-net)
+            elif net > 0:
+                rev_set.append(r)
+                stoich_rev.append(net)
         return (fwd_set, rev_set), (stoich_fwd, stoich_rev)
 
     # }}}
@@ -594,6 +651,29 @@ class PlatoMechanism(BaseMechanism):
             reaction_index
         )
 
+        if rxn_type in ("de", "ie"):
+            # ne (kf n_reactant - kb n_products), the electron a catalyst
+            # (kinetics_source.F90:376, 409)
+            reac, prod = rxn["equilibrium_species"]
+            return conc[self._electrons(1)[0]] * reaction_progress_rate_expr(
+                reaction_index, rxn["reversible"], (reac, prod),
+                ([1] * len(reac), [1] * len(prod)),
+            )
+        if rxn_type == "ai" and self.num_temp > 1:
+            # kf(Th) n_A n_B - kb(Te) ne n_AB+, with kb the Arrhenius law
+            # at Te over the equilibrium constant at Te
+            # (kinetics_source.F90:466, kinetics_rate.F90:868-892)
+            reac, prod = rxn["equilibrium_species"]
+            k_electron, _ = self.make_rate_coefficient(
+                reaction_index, self.hardcode_params,
+                temperature=self.electron_temperature
+            )
+            r_fwd = k_fwd[reaction_index] * conc[reac[0]] * conc[reac[1]]
+            r_rev = (
+                exp(log_k_eq[reaction_index]) * k_electron.expr
+                * conc[prod[0]] * conc[prod[1]]
+            )
+            return r_fwd - r_rev
         if rxn_type == "dh_cat_mt":
             # Third-body: sum over collision-partner concentrations
             m_sum = sum(conc[m] for m in rxn["partners"])
@@ -746,13 +826,13 @@ class PlatoMechanism(BaseMechanism):
         energies (transfer_cv.F90), which this adapter does not generate:
         it reads NASA polynomials in every build.
 
-        Not generated for mixtures with charged species: the term carries
-        the production rates, and bandit's ionized kinetics is not yet
-        Plato's (electron-impact reactions lose the electron).
+        For mixtures with charged species it is generated in the
+        two-temperature model only (TTv, the electrons at Tv), the one
+        whose energy source bandit generates for them.
         """
-        # TODO: generate it for ionized mixtures once their kinetics
-        # matches Plato.
-        if not self.namespace.cv_active or self.has_charged_species():
+        if not self.namespace.cv_active:
+            return None
+        if self.has_charged_species() and not self.has_ionized_ttv_source():
             return None
         net_production_rates = Variable("net_production_rates")
         vibronic_energies = Variable("vibronic_energies")
@@ -764,9 +844,90 @@ class PlatoMechanism(BaseMechanism):
                 self.namespace.n_e, self.num_species)
         )
 
+    def has_ionized_ttv_source(self) -> bool:
+        """:returns: Whether bandit generates the energy source of an
+        ionized mixture: free electrons in the two-temperature model, where
+        the electron temperature is the vibrational one. A third
+        temperature (TTvTe) is not generated.
+        """
+        return bool(self._electrons(1)) and self.num_temp == 2
+
+    def make_electron_energy_transfer(self):
+        """Set the electron terms of Plato's vibrational energy source in
+        TTv (get_source_mt_sts, kinetics_source.F90:381, 414, 534,
+        556-564): the energy that electron-impact dissociation and
+        ionization take from the electrons, and the elastic
+        electron-heavy transfer (TE). Also sets the species charges.
+        """
+        if not self.has_charged_species():
+            return
+        # Plato's naming: the electron em, a singly charged cation with a
+        # trailing p (Zh_max of 1, which the TE data below confirms)
+        self.species_charges = np.array([
+            -1 if name == "em" else (1 if name.endswith("p") else 0)
+            for name in self.species_names], dtype=int)
+        if not self.has_ionized_ttv_source():
+            return
+        data = self.namespace.electron_heavy_transfer_data()
+        if list(data["charges"]) != list(self.species_charges):
+            raise ValueError(
+                f"Plato's charges {list(data['charges'])} differ from those "
+                f"of the species names {list(self.species_charges)}")
+        # Ef per kmol, (hf_ref - R T_REF) M (Plato's Ef, thermo_initialize
+        # .F90), over the heavy species of each side
+        formation = self.standard_energy_of_formation * self.molecular_weights
+        electron = self._electrons(1)[0]
+        terms = []
+        for r, rxn in enumerate(self._reactions):
+            if rxn["type"] not in ("de", "ie"):
+                continue
+            reac, prod = rxn["equilibrium_species"]
+            energy_change = (
+                sum(formation[s] for s in prod if s != electron)
+                - sum(formation[s] for s in reac if s != electron))
+            terms.append(-energy_change * p.Variable("r_net")[r])
+        self.electron_impact_energy_expr = sum(terms) if terms else None
+        if self.namespace.te_active:
+            self.electron_heavy_energy_transfer = (
+                self._make_electron_heavy_energy_transfer(data))
+
+    def _make_electron_heavy_energy_transfer(self, data):
+        from pyrometheus.bandit.chem_expr.kinetics import (
+            make_electron_heavy_energy_transfer)
+        if data["zh_max"] != 1:
+            raise NotImplementedError(
+                "TE is generated for singly charged cations only")
+        masses = np.array(data["mass_comp"])
+        if np.any(masses[self.namespace.n_e:] == 0):
+            # A database without MOLAR_MASS lines leaves Plato's mass_comp
+            # 0 (thermo_initialize.F90), and its TE term infinite
+            import warnings
+            warnings.warn(
+                "Plato's component masses are 0 (no MOLAR_MASS in the "
+                "database): TE takes the species molar masses instead",
+                stacklevel=2)
+            masses = self.molecular_weights / (
+                1e3 * self.namespace.avogadro)
+        return make_electron_heavy_energy_transfer(
+            molecular_weights=self.molecular_weights,
+            component_masses=list(masses),
+            electron_index=self._electrons(1)[0],
+            electron_neutral_species=data["electron_neutral_components"],
+            electron_ion_species=data["electron_ion_components"],
+            mole_fraction_tolerance=self.namespace.mole_fraction_tolerance(),
+            heavy_temperature=Variable("temperature")[0],
+            electron_temperature=self.electron_temperature,
+            table=data,
+        )
+
     def make_translational_rotational_energy_expr(
             self,
             species_index) -> p.ExpressionNode:
+        if species_index in self._electron_species_at_last_temperature():
+            # Nothing of the electron's energy is at Th but its formation
+            # energy (get_e_unit_mass, nasa_thermo_prop_species_mass.F90:
+            # 424-427, e_em = Cv_tr (T_nt - T_REF) + ef)
+            return self.standard_energy_of_formation[species_index]
         heavy_temperature = Variable("temperature")[0]
         return translational_rotational_energy_expr(
             self.translational_rotational_specific_heat_cv[species_index],
@@ -779,6 +940,11 @@ class PlatoMechanism(BaseMechanism):
             self,
             species_index) -> p.ExpressionNode:
         from pymbolic import substitute
+        if species_index in self._electron_species_at_last_temperature():
+            # The electron's translation at Te, Cv_tr (Te - T_REF)
+            # (nasa_thermo_prop_species_mass.F90:424-427)
+            return self.electron_translational_specific_heat_cv * (
+                self.electron_temperature - standard_reference_temperature)
         vibrational_temperature = Variable("temperature")[1]
         specific_gas_constant = (
             self.namespace.gas_constant / self.molecular_weights[species_index]
@@ -801,6 +967,9 @@ class PlatoMechanism(BaseMechanism):
             self,
             species_index) -> p.ExpressionNode:
         from pymbolic import substitute
+        if species_index in self._electron_species_at_last_temperature():
+            # Cvi(nt, em) = Cv_tr (nasa_thermo_prop_species_mass.F90:220)
+            return self.electron_translational_specific_heat_cv
         vibrational_temperature = Variable("temperature")[1]
         specific_gas_constant = (
             self.namespace.gas_constant / self.molecular_weights[species_index]
@@ -858,6 +1027,9 @@ class PlatoMechanism(BaseMechanism):
             self.translational_rotational_specific_heat_cv
             - 1.5 * specific_gas_constants
         )
+        # The electron has no rotation, and in TTv its translation is at
+        # Te, so nothing of it is left at Th
+        rotational[self._electron_species_at_last_temperature()] = 0.0
         if self.num_temp == 1:
             vibronic = [
                 self.species_nasa_thermo_polynomials[i].cp_poly.expr
@@ -874,12 +1046,19 @@ class PlatoMechanism(BaseMechanism):
         ]
 
     def make_equilibrium_constant(self, reaction_index):
+        from pymbolic import substitute
         rxn = self.reaction(reaction_index)
-        reac = rxn["reactant_species"]
-        prod = rxn["product_species"]
-        stoich_reac, stoich_prod = self.stoichiometric_coefficients(
-            reaction_index
-        )
+        if "equilibrium_species" in rxn:
+            # Plato's Q sums of the electron kinds leave out the electron
+            # that is a catalyst (kinetics_rate.F90:793, 855, 885)
+            reac, prod = rxn["equilibrium_species"]
+            stoich_reac, stoich_prod = [1] * len(reac), [1] * len(prod)
+        else:
+            reac = rxn["reactant_species"]
+            prod = rxn["product_species"]
+            stoich_reac, stoich_prod = self.stoichiometric_coefficients(
+                reaction_index
+            )
         expr = equilibrium_constant_expr(
             reaction_index,
             (reac, prod),
@@ -887,13 +1066,35 @@ class PlatoMechanism(BaseMechanism):
             self.namespace.ref_pressure,
             self.namespace.gas_constant
         )
-        if self.num_temp > 1:
-            from pymbolic import substitute
+        if self.num_temp > 1 and rxn["type"] in ("de", "ie", "ai"):
+            # The equilibrium of the electron kinds is at Te, with every
+            # species' Gibbs energy at Te (update_qi, kinetics_rate.F90:495)
+            self._make_electron_gibbs_rt()
+            expr = substitute(expr, {
+                "temperature": self.electron_temperature,
+                "gibbs_rt": Variable("electron_gibbs_rt"),
+            })
+        elif self.num_temp > 1:
             expr = substitute(
                 expr,
                 {"temperature": Variable("temperature")[0]}
             )
 
         return expr
+
+    def _make_electron_gibbs_rt(self):
+        """Set :attr:`electron_gibbs_rt_exprs`, every species' NASA Gibbs
+        energy over RT at the electron temperature.
+        """
+        from pymbolic import substitute
+        if self.electron_gibbs_rt_exprs is not None:
+            return
+        self.electron_gibbs_rt_exprs = np.array([
+            substitute(
+                thermo.gibbs_poly.expr,
+                {Variable("temperature")[0]: self.electron_temperature}
+            )
+            for thermo in self.species_nasa_thermo_polynomials
+        ], dtype=object)
 
     # }}}

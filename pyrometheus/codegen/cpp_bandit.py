@@ -137,6 +137,219 @@ class CppExpressionMapper(StringifyMapper):
 # }}}
 
 
+# {{{ ionized two-temperature source
+
+# The electron terms of the vibrational energy source of an ionized
+# mixture (the electron temperature is the vibrational one): the energy
+# of electron-impact reactions, the electron-heavy transfer (TE) with its
+# electron-neutral table, and the sources that add them to VT and CV.
+# Rendered into the header template only for such a mechanism.
+ionized_source_tpl = Template("""
+    PYRO_HOST_DEVICE
+    static SpeciesT get_net_production_rates_from_rates_of_progress(
+        [[maybe_unused]] ReactionsT const &r_net)
+    {
+        SpeciesT omega;
+        %for i, expr in enumerate(bandit_mech.species_prod_rates):
+        omega[${i}] = ${cgm(expr)};
+        %endfor
+        return omega;
+    }
+
+    // The energy that electron-impact reactions take from the electrons.
+    PYRO_HOST_DEVICE
+    static ScalarT get_electron_impact_energy_source(
+        [[maybe_unused]] ReactionsT const &r_net)
+    {
+        %if bandit_mech.electron_impact_energy_expr is not None:
+        return ${cgm(bandit_mech.electron_impact_energy_expr)};
+        %else:
+        return 0.0;
+        %endif
+    }
+
+<%
+    te = bandit_mech.electron_heavy_energy_transfer
+    at_rate = bandit_mech.at_rate_temperature
+%>
+    %if te is not None:
+<%
+    num_nodes = te.num_table_nodes
+    last_node = num_nodes - 1
+    minimum = float_to_cpp(te.table_minimum)
+    maximum = float_to_cpp(te.table_maximum)
+    inverse_step = float_to_cpp(te.table_inverse_step)
+    step = float_to_cpp(te.table_step)
+    reduced_minimum = float_to_cpp(te.reduced_temperature_minimum)
+%>
+    using ElectronNeutralT = std::array<ScalarT, ${te.num_electron_neutral}>;
+
+    // The value of a scalar, also of an automatic-differentiation one.
+    template <typename T>
+    PYRO_HOST_DEVICE
+    static double electron_table_value(T const &x)
+    {
+        if constexpr (std::is_arithmetic_v<T>)
+            return x;
+        else
+            return electron_table_value(x.val());
+    }
+
+    // Plato's electron-neutral Q(1,1) table [m^2], one row of nodes per
+    // interaction (Q_11_table, transport_data.F90).
+    PYRO_HOST_DEVICE
+    static const double *electron_neutral_q11_values()
+    {
+        static constexpr double values[${te.num_electron_neutral * num_nodes}] = {
+            %for row in te.electron_neutral_q11_table:
+            ${", ".join(float_to_cpp(value) for value in row)},
+            %endfor
+        };
+        return values;
+    }
+
+    // Linear in the table at the electron temperature clamped to the
+    // table (get_electron_heavy_relax_freq, transport_function.F90:
+    // 188-205). The node is found from the value of the temperature, so
+    // an automatic-differentiation scalar carries the slope of its node
+    // interval. Two intended deviations from Plato: the right node is
+    // held at the last node (Plato reads one entry past its table at the
+    // top, with weight 0), and a NaN temperature takes node 0.
+    PYRO_HOST_DEVICE
+    static ElectronNeutralT get_electron_neutral_collision_integrals(
+        TemperatureT const &temperature)
+    {
+        const double *table = electron_neutral_q11_values();
+        const ScalarT electron = ${cgm(te.electron_temperature)};
+        ScalarT clamped = electron;
+        if (electron_table_value(electron) < ${minimum})
+            clamped = ScalarT(${minimum});
+        if (electron_table_value(electron) > ${maximum})
+            clamped = ScalarT(${maximum});
+        const double position =
+            (electron_table_value(clamped) - ${minimum}) * ${inverse_step};
+        int left = 0;
+        if (position >= 0.0)
+            left = static_cast<int>(position);
+        if (left > ${last_node})
+            left = ${last_node};
+        int right = left + 1;
+        if (right > ${last_node})
+            right = ${last_node};
+        const ScalarT weight =
+            (clamped - (${minimum} + static_cast<double>(left) * ${step}))
+            * ${inverse_step};
+        ElectronNeutralT q11;
+        %for k in range(te.num_electron_neutral):
+        q11[${k}] = table[${k * num_nodes} + left]
+            + (table[${k * num_nodes} + right] - table[${k * num_nodes} + left])
+            * weight;
+        %endfor
+        return q11;
+    }
+
+    // Elastic energy transfer between free electrons and heavy particles,
+    // 3/2 kB ne (Th - Te) nu_eh (add_Omega_TE, transfer_te.F90:57-77), at
+    // the rate temperatures (kinetics_source.F90:556-564).
+    PYRO_HOST_DEVICE
+    static ScalarT get_electron_heavy_energy_transfer_source(
+        ScalarT density, TemperatureT const &temperature,
+        SpeciesT const &mass_fractions)
+    {
+        %if bandit_mech.rate_temperature_floor is not None:
+        const TemperatureT rate_temperature = get_rate_temperature(temperature);
+        %endif
+        const ScalarT pressure = get_pressure(
+            density, ${rate_temperature}, mass_fractions);
+        const ScalarT mixture_molecular_weight =
+            ${cgm(at_rate(te.mixture_molecular_weight))};
+        SpeciesT mole_fractions;
+        %for i, expr in enumerate(te.mole_fractions):
+        mole_fractions[${i}] = ${cgm(at_rate(expr))};
+        %endfor
+        const ScalarT tolerant_sum_inverse =
+            ${cgm(at_rate(te.tolerant_sum_inverse))};
+        SpeciesT tolerant_mole_fractions;
+        %for i, expr in enumerate(te.tolerant_mole_fractions):
+        tolerant_mole_fractions[${i}] = ${cgm(at_rate(expr))};
+        %endfor
+        const ScalarT number_density =
+            ${cgm(at_rate(te.number_density))};
+        const ElectronNeutralT electron_neutral_q11 =
+            get_electron_neutral_collision_integrals(${rate_temperature});
+        // min(Ds0, cap) and max(Tse, TS_MIN) of Plato with a branch on
+        // the value, not a conditional expression on ScalarT
+        const ScalarT unbounded_debye_length =
+            ${cgm(at_rate(te.unbounded_debye_length))};
+        const ScalarT debye_length_cap =
+            ${cgm(at_rate(te.debye_length_cap))};
+        ScalarT debye_length = unbounded_debye_length;
+        if (debye_length_cap < unbounded_debye_length)
+            debye_length = debye_length_cap;
+        const ScalarT unbounded_reduced_temperature =
+            ${cgm(at_rate(te.unbounded_reduced_temperature))};
+        ScalarT reduced_temperature = unbounded_reduced_temperature;
+        if (unbounded_reduced_temperature < ${reduced_minimum})
+            reduced_temperature = ScalarT(${reduced_minimum});
+        const ScalarT log_reduced_temperature =
+            ${cgm(at_rate(te.log_reduced_temperature))};
+        const ScalarT electron_ion_q11 =
+            ${cgm(at_rate(te.electron_ion_q11))};
+        const ScalarT relaxation_frequency =
+            ${cgm(at_rate(te.relaxation_frequency))};
+        return ${cgm(at_rate(te.source))};
+    }
+
+    %endif
+    // Vibrational energy source of an ionized mixture, in Plato's order
+    // (get_source_mt_sts, kinetics_source.F90:534-564): the energy of
+    // electron-impact reactions, VT, CV, then TE.
+    PYRO_HOST_DEVICE
+    static ScalarT get_vibrational_energy_source_from_rates_of_progress(
+        ScalarT density, TemperatureT const &temperature,
+        SpeciesT const &mass_fractions, ReactionsT const &r_net,
+        SpeciesT const &net_production_rates)
+    {
+        return get_electron_impact_energy_source(r_net)
+            + get_vt_energy_transfer_source(density, temperature, mass_fractions)
+            + get_cv_energy_transfer_source_from_production_rates(
+                temperature, net_production_rates)
+            %if te is not None:
+            + get_electron_heavy_energy_transfer_source(
+                density, temperature, mass_fractions)
+            %endif
+            ;
+    }
+
+    // The same, with the rates of progress evaluated again.
+    PYRO_HOST_DEVICE
+    static ScalarT get_vibrational_energy_source_from_production_rates(
+        ScalarT density, TemperatureT const &temperature,
+        SpeciesT const &mass_fractions, SpeciesT const &net_production_rates)
+    {
+        return get_vibrational_energy_source_from_rates_of_progress(
+            density, temperature, mass_fractions,
+            get_net_rates_of_progress(
+                temperature, get_concentrations(density, mass_fractions)),
+            net_production_rates);
+    }
+
+    PYRO_HOST_DEVICE
+    static ScalarT get_vibrational_energy_source(
+        ScalarT density, TemperatureT const &temperature,
+        SpeciesT const &mass_fractions)
+    {
+        const ReactionsT r_net = get_net_rates_of_progress(
+            temperature, get_concentrations(density, mass_fractions));
+        return get_vibrational_energy_source_from_rates_of_progress(
+            density, temperature, mass_fractions, r_net,
+            get_net_production_rates_from_rates_of_progress(r_net));
+    }
+""", strict_undefined=True)
+
+# }}}
+
+
 # {{{ header template
 
 header_tpl = Template("""
@@ -146,6 +359,9 @@ header_tpl = Template("""
 #include <cmath>
 #include <stdexcept>
 #include <string>
+%if bandit_mech.electron_heavy_energy_transfer is not None:
+#include <type_traits>
+%endif
 
 // Marks the functions that can run on a device. Empty for a host compiler,
 // so existing users of the header are unaffected; define it before
@@ -192,6 +408,12 @@ struct ${name}
     static constexpr std::array<const char*, num_species> species_names = {
         ${", ".join(f'"{name}"' for name in bandit_mech.species_names)}
     };
+    %if bandit_mech.species_charges is not None:
+    // Charges in units of the elementary charge.
+    static constexpr std::array<int, num_species> species_charges = {
+        ${", ".join(str(int(z)) for z in bandit_mech.species_charges)}
+    };
+    %endif
 
     static std::string get_species_name(int species_index)
     {
@@ -326,6 +548,21 @@ struct ${name}
         return g_rt;
     }
 
+    %if bandit_mech.electron_gibbs_rt_exprs is not None:
+    // Every species' Gibbs energy at the electron temperature, which the
+    // equilibrium constants of the electron-temperature reactions read.
+    PYRO_HOST_DEVICE
+    static SpeciesT get_species_gibbs_rt_at_electron_temperature(
+        TemperatureT const &temperature)
+    {
+        SpeciesT g_rt;
+        %for i, expr in enumerate(bandit_mech.electron_gibbs_rt_exprs):
+        g_rt[${i}] = ${cgm(expr)};
+        %endfor
+        return g_rt;
+    }
+
+    %endif
     PYRO_HOST_DEVICE
     static ScalarT get_mixture_specific_heat_cp_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
@@ -398,6 +635,10 @@ struct ${name}
     {
         %if bandit_mech.num_reactions:
         const SpeciesT gibbs_rt = get_species_gibbs_rt(temperature);
+        %endif
+        %if bandit_mech.electron_gibbs_rt_exprs is not None:
+        const SpeciesT electron_gibbs_rt =
+            get_species_gibbs_rt_at_electron_temperature(temperature);
         %endif
         ReactionsT log_k_eq;
         %for i, expr in enumerate(bandit_mech.equil_constants):
@@ -652,6 +893,7 @@ struct ${name}
             get_net_production_rates(density, temperature, mass_fractions));
     }
 
+    %if not bandit_mech.has_electron_energy_terms:
     // Vibrational energy source: VT relaxation plus CV transfer.
     PYRO_HOST_DEVICE
     static ScalarT get_vibrational_energy_source_from_production_rates(
@@ -673,6 +915,11 @@ struct ${name}
             get_net_production_rates(density, temperature, mass_fractions));
     }
 
+    %else:
+${ionized_source_tpl.render(
+    bandit_mech=bandit_mech, cgm=cgm, rate_temperature=rate_temperature,
+    float_to_cpp=float_to_cpp)}
+    %endif
     %endif
     %endif
     %if bandit_mech.has_transport():
@@ -853,6 +1100,7 @@ class CppBanditCodeGenerator(CodeGenerator):
             boltzmann=transport_boltzmann,
             temperature_type=temperature_type,
             temperature_leading_term=temperature_leading_term,
+            ionized_source_tpl=ionized_source_tpl,
         ).strip() + "\n"
 
 

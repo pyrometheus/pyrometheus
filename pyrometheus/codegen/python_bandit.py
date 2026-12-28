@@ -74,6 +74,120 @@ def temperature_leading_term(bandit_mech):
 
 # }}}
 
+# {{{ ionized two-temperature source
+
+# The electron terms of the vibrational energy source of an ionized
+# mixture, as the C++ generator writes them (cpp_bandit.py).
+ionized_source_tpl = Template("""
+    def get_net_production_rates_from_rates_of_progress(self, r_net):
+        ones = self._pyro_ones_like(r_net[0])
+        return self._pyro_make_array([
+            %for expr in bandit_mech.species_prod_rates:
+            ${cgm(expr)} * ones,
+            %endfor
+        ])
+
+    def get_electron_impact_energy_source(self, r_net):
+        %if bandit_mech.electron_impact_energy_expr is not None:
+        return ${cgm(bandit_mech.electron_impact_energy_expr)}
+        %else:
+        return 0 * r_net[0]
+        %endif
+<%
+    te = bandit_mech.electron_heavy_energy_transfer
+    at_rate = bandit_mech.at_rate_temperature
+%>
+    %if te is not None:
+<%
+    t_min, t_max = repr(te.table_minimum), repr(te.table_maximum)
+    inverse_step, step = repr(te.table_inverse_step), repr(te.table_step)
+    last_node = te.num_table_nodes - 1
+    rows = [list(row) for row in te.electron_neutral_q11_table]
+%>
+
+    _electron_neutral_q11_values = ${rows}
+
+    def get_electron_neutral_collision_integrals(self, temperature):
+        table = self.pyro_np.asarray(self._electron_neutral_q11_values)
+        electron = ${cgm(te.electron_temperature)}
+        clamped = self.pyro_np.where(
+            electron < ${t_min}, ${t_min},
+            self.pyro_np.where(electron > ${t_max}, ${t_max}, electron))
+        position = (clamped - ${t_min}) * ${inverse_step}
+        # A temperature that is not a number takes node 0, as in C++
+        position = self.pyro_np.where(position >= 0.0, position, 0.0)
+        left = self.pyro_np.minimum(
+            self.pyro_np.floor(position), ${last_node}).astype(int)
+        right = self.pyro_np.minimum(left + 1, ${last_node})
+        weight = (clamped - (${t_min} + left * ${step})) * ${inverse_step}
+        return self._pyro_make_array([
+            %for k in range(te.num_electron_neutral):
+            table[${k}][left] + (table[${k}][right] - table[${k}][left]) * weight,
+            %endfor
+        ])
+
+    def get_electron_heavy_energy_transfer_source(
+            self, density, temperature, mass_fractions):
+        %if bandit_mech.rate_temperature_floor is not None:
+        rate_temperature = self.get_rate_temperature(temperature)
+        %endif
+        pressure = self.get_pressure(density, ${rate_temperature}, mass_fractions)
+        mixture_molecular_weight = ${cgm(at_rate(te.mixture_molecular_weight))}
+        mole_fractions = self._pyro_make_array([
+            %for expr in te.mole_fractions:
+            ${cgm(at_rate(expr))},
+            %endfor
+        ])
+        tolerant_sum_inverse = ${cgm(at_rate(te.tolerant_sum_inverse))}
+        tolerant_mole_fractions = self._pyro_make_array([
+            %for expr in te.tolerant_mole_fractions:
+            ${cgm(at_rate(expr))},
+            %endfor
+        ])
+        number_density = ${cgm(at_rate(te.number_density))}
+        electron_neutral_q11 = self.get_electron_neutral_collision_integrals(
+            ${rate_temperature})
+        debye_length = ${cgm(at_rate(te.debye_length))}
+        reduced_temperature = ${cgm(at_rate(te.reduced_temperature))}
+        log_reduced_temperature = ${cgm(at_rate(te.log_reduced_temperature))}
+        electron_ion_q11 = ${cgm(at_rate(te.electron_ion_q11))}
+        relaxation_frequency = ${cgm(at_rate(te.relaxation_frequency))}
+        return ${cgm(at_rate(te.source))}
+    %endif
+
+    def get_vibrational_energy_source_from_rates_of_progress(
+            self, density, temperature, mass_fractions, r_net,
+            net_production_rates):
+        return (
+            self.get_electron_impact_energy_source(r_net)
+            + self.get_vt_energy_transfer_source(
+                density, temperature, mass_fractions)
+            + self.get_cv_energy_transfer_source_from_production_rates(
+                temperature, net_production_rates)
+            %if te is not None:
+            + self.get_electron_heavy_energy_transfer_source(
+                density, temperature, mass_fractions)
+            %endif
+        )
+
+    def get_vibrational_energy_source_from_production_rates(
+            self, density, temperature, mass_fractions, net_production_rates):
+        return self.get_vibrational_energy_source_from_rates_of_progress(
+            density, temperature, mass_fractions,
+            self.get_net_rates_of_progress(
+                temperature, self.get_concentrations(density, mass_fractions)),
+            net_production_rates)
+
+    def get_vibrational_energy_source(self, density, temperature, mass_fractions):
+        r_net = self.get_net_rates_of_progress(
+            temperature, self.get_concentrations(density, mass_fractions))
+        return self.get_vibrational_energy_source_from_rates_of_progress(
+            density, temperature, mass_fractions, r_net,
+            self.get_net_production_rates_from_rates_of_progress(r_net))
+""", strict_undefined=True)
+
+# }}}
+
 # {{{ Template
 
 code_tpl = Template(
@@ -93,6 +207,9 @@ class Thermochemistry:
         self.molecular_weights = ${str_np(bandit_mech.molecular_weights)}
         self.inv_molecular_weights = 1/self.molecular_weights
         self.species_names = ${bandit_mech.species_names}
+        %if bandit_mech.species_charges is not None:
+        self.species_charges = ${[int(z) for z in bandit_mech.species_charges]}
+        %endif
         self.species_indices = ${dict([[bandit_mech.species_name(i), i]
                                        for i in range(bandit_mech.num_species)])}
 
@@ -230,9 +347,22 @@ class Thermochemistry:
             %endfor
         ])
 
+    %if bandit_mech.electron_gibbs_rt_exprs is not None:
+    def get_species_gibbs_rt_at_electron_temperature(self, temperature):
+        return self._pyro_make_array([
+            %for expr in bandit_mech.electron_gibbs_rt_exprs:
+            ${cgm(expr)},
+            %endfor
+        ])
+
+    %endif
     def get_equilibrium_constants(self, temperature):
         %if bandit_mech.num_reactions:
         gibbs_rt = self.get_species_gibbs_rt(temperature)
+        %endif
+        %if bandit_mech.electron_gibbs_rt_exprs is not None:
+        electron_gibbs_rt = self.get_species_gibbs_rt_at_electron_temperature(
+            temperature)
         %endif
         return self._pyro_make_array([
             %for i, expr in enumerate(bandit_mech.equil_constants):
@@ -412,6 +542,7 @@ class Thermochemistry:
             temperature,
             self.get_net_production_rates(density, temperature, mass_fractions))
 
+    %if not bandit_mech.has_electron_energy_terms:
     def get_vibrational_energy_source_from_production_rates(
             self, density, temperature, mass_fractions, net_production_rates):
         return (
@@ -425,6 +556,10 @@ class Thermochemistry:
         return self.get_vibrational_energy_source_from_production_rates(
             density, temperature, mass_fractions,
             self.get_net_production_rates(density, temperature, mass_fractions))
+    %else:
+${ionized_source_tpl.render(
+    bandit_mech=bandit_mech, cgm=cgm, rate_temperature=rate_temperature)}
+    %endif
     %endif
     %endif
     %if bandit_mech.has_transport():
@@ -555,6 +690,7 @@ class PythonBanditCodeGenerator(CodeGenerator):
             cgm=CodeGenerationMapper(),
             rate_temperature=bandit_mech.rate_temperature_name,
             Variable=p.Variable,
+            ionized_source_tpl=ionized_source_tpl,
         ).strip() + "\n"
 
     @staticmethod

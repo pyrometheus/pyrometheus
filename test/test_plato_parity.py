@@ -93,22 +93,21 @@ def _electron_temperature(spec, state):
     return state[{"TTv": 1, "TTvTe": 2}[spec.transfer]]
 
 
-def _ionized_multi_temperature(spec, params):
-    return spec.is_ionized and spec.transfer != "empty"
+def _ionized_three_temperature(spec, params):
+    return spec.is_ionized and spec.transfer == "TTvTe"
 
 
 def _electrons_out_of_equilibrium(spec, params):
     state = params["state"]
-    return (_ionized_multi_temperature(spec, params)
+    return (_ionized_three_temperature(spec, params)
             and _electron_temperature(spec, state) != state[0])
 
 
 def _electron_energy_exchange(spec, params):
-    if not _ionized_multi_temperature(spec, params):
+    if not _ionized_three_temperature(spec, params):
         return False
     # Batched states draw random compositions, electrons included.
-    composition = params.get("composition", "ionized")
-    return spec.transfer == "TTvTe" or composition == "ionized"
+    return params.get("composition", "ionized") == "ionized"
 
 
 known_gaps = [
@@ -116,21 +115,15 @@ known_gaps = [
         "transport is ported for neutral mixtures only: ion-neutral charge "
         "exchange, electron-neutral fits and screened Coulomb pairs are "
         "not generated")),
-    KnownGap(_ionized, "kinetics", (
-        "bandit drops the electron from electron-impact rates and "
-        "stoichiometry (N + e -> N+ + 2e is built as N -> N+), from the "
-        "products of associative ionization, and evaluates their backward "
-        "rates at Th instead of Te")),
-    KnownGap(_ionized_multi_temperature, "electron_heat_capacity", (
-        "the electron's translational heat capacity is booked to Th; "
-        "Plato books it to the electron temperature")),
+    KnownGap(_ionized_three_temperature, "electron_heat_capacity", (
+        "with TTvTe the electron's translational heat capacity is booked "
+        "to Te, which bandit's NASA split does not separate from Tv")),
     KnownGap(_electrons_out_of_equilibrium, "energy_split", (
-        "the electron's translational energy is evaluated at Th instead "
-        "of the electron temperature")),
+        "with TTvTe the electron's translational energy is evaluated at "
+        "Te, which bandit's NASA split does not separate from Tv")),
     KnownGap(_electron_energy_exchange, "energy_exchange", (
-        "Plato's Tv source carries TE and CEL electron terms bandit does "
-        "not generate, and with TTvTe it books electronic excitation to "
-        "Te where bandit's NASA split lumps it into Tv")),
+        "with TTvTe Plato books electronic excitation and the electron "
+        "terms to Te, where bandit's NASA split lumps them into Tv")),
 ]
 
 
@@ -762,7 +755,15 @@ def mass_action_factor(mech, isolation):
         else "product_species"
     )
     concentrations = isolation.concentrations
-    factor = np.prod([concentrations[s] for s in reaction[side]])
+    # The electron-impact kinds carry the electron on both sides; the
+    # equilibrium lists hold their net participants, the electron of the
+    # mass action being the catalyst.
+    if "equilibrium_species" in reaction:
+        forward, reverse = reaction["equilibrium_species"]
+        participants = forward if isolation.direction == "forward" else reverse
+    else:
+        participants = reaction[side]
+    factor = np.prod([concentrations[s] for s in participants])
     for catalyst in catalysts(mech, reaction):
         factor *= concentrations[catalyst]
     if reaction["partners"]:
@@ -970,10 +971,19 @@ def test_rate_temperature_floor_is_plato_default(case):
 @block("kinetics")
 def test_net_production_rates_conserve_mass(case):
     mass_fractions = mass_fractions_for(case, "dissociated")
-    rates = case.gas.get_net_production_rates(
-        5e-2, case.temperature(nonequilibrium_states[0]), mass_fractions
-    ) * case.gas.molecular_weights
-    assert abs(rates.sum()) < 1e-12 * np.abs(rates).max()
+    gas = case.gas
+    temperature = case.temperature(nonequilibrium_states[0])
+    rates = gas.get_net_production_rates(
+        5e-2, temperature, mass_fractions
+    ) * gas.molecular_weights
+    # The database's molar masses balance each reaction to its own
+    # round-off only (an ion is not exactly its neutral less an electron),
+    # which the rates of progress then carry.
+    progress = gas.get_net_rates_of_progress(
+        temperature, gas.get_concentrations(5e-2, mass_fractions))
+    imbalance = gas.molecular_weights @ net_stoichiometry(case.mech)
+    assert abs(rates.sum() - imbalance @ progress) < (
+        1e-12 * np.abs(rates).max())
 
 # }}}
 
@@ -1010,10 +1020,15 @@ def plato_vibrational_source(case, density, temperature, mass_fractions,
         case.oracle, density * mass_fractions, plato_temperature
     )
     num_species = case.mech.num_species
+    # Plato's CV runs over the heavy species (add_Omega_CVE,
+    # nasa_thermo_utils_source.F90:38-67). The Tv source of an ionized
+    # mixture also carries the electron terms, which the ionized source
+    # tests check against Plato and which are taken from bandit here.
+    heavy = heavy_species(case)
     chemistry_vibration = np.sum(
-        omega[:num_species]
-        * case.gas.get_nasa_polynomial_vibrational_energy(temperature)
-    )
+        omega[heavy]
+        * case.gas.get_nasa_polynomial_vibrational_energy(temperature)[heavy]
+    ) + electron_terms(case, density, temperature, mass_fractions)
     return omega[num_species + 1], chemistry_vibration
 
 
@@ -1043,11 +1058,11 @@ def test_vt_energy_transfer_below_rate_floor_matches_plato(
         case, state, composition):
     require(case, multi_temperature=True, vt=True)
     if case.spec.is_ionized:
-        # Plato's Tv source for air11 also carries the energy of
-        # electron-impact reactions (omega_ee, kinetics_source.F90:381-433),
-        # which bandit does not generate and which near the floor is no
-        # longer negligible against VT.
-        pytest.skip("Plato's Tv source carries electron-impact energy")
+        # Plato's Tv source for air11 also carries the electron terms
+        # (omega_ee and TE, kinetics_source.F90:381-433, 556-564), which
+        # near the floor are no longer negligible against VT. The ionized
+        # source tests check the whole Tv source.
+        pytest.skip("Plato's Tv source carries the electron terms")
     temperature = case.temperature(state)
     mass_fractions = mass_fractions_for(case, composition)
     total, chemistry_vibration = plato_vibrational_source(
@@ -1076,13 +1091,19 @@ def test_vibrational_energy_source_matches_plato(case, state, composition):
     mass_production = gas.get_net_production_rates(
         5e-2, temperature, mass_fractions
     ) * gas.molecular_weights
+    heavy = heavy_species(case)
     actual = gas.get_vt_energy_transfer_source(
         5e-2, temperature, mass_fractions
     ) + np.sum(
-        mass_production
-        * gas.get_nasa_polynomial_vibrational_energy(temperature)
-    )
+        mass_production[heavy]
+        * gas.get_nasa_polynomial_vibrational_energy(temperature)[heavy]
+    ) + electron_terms(case, 5e-2, temperature, mass_fractions)
     assert actual == pytest.approx(total, rel=relaxation_time_rtol)
+
+
+def heavy_species(case):
+    return [s for s in range(case.mech.num_species)
+            if species_class(case, s) != "electron"]
 
 
 def plato_chemistry_vibration_terms(case, density, temperature,
@@ -1106,11 +1127,27 @@ def plato_chemistry_vibration_terms(case, density, temperature,
     return omega[num_species + 1], omega[heavy] * vibronic_energy[heavy]
 
 
-def require_neutral_kinetics(case):
-    # Bandit's ionized kinetics is a known gap (see known_gaps), and the
-    # CV term carries the production rates.
-    if case.spec.is_ionized:
-        pytest.skip("bandit's ionized kinetics is a known gap")
+def require_generated_ionized_source(case):
+    # The electron terms are generated for ionized TTv only (see
+    # known_gaps), and the CV term carries the production rates.
+    if case.spec.is_ionized and case.spec.transfer == "TTvTe":
+        pytest.skip("bandit's ionized TTvTe source is a known gap")
+
+
+def electron_terms(case, density, temperature, mass_fractions):
+    """:returns: The electron terms bandit adds to VT and CV in the Tv
+    source of an ionized mixture, or 0.
+    """
+    gas = case.gas
+    if not hasattr(gas, "get_electron_impact_energy_source"):
+        return 0.0
+    r_net = gas.get_net_rates_of_progress(
+        temperature, gas.get_concentrations(density, mass_fractions))
+    total = gas.get_electron_impact_energy_source(r_net)
+    if hasattr(gas, "get_electron_heavy_energy_transfer_source"):
+        total = total + gas.get_electron_heavy_energy_transfer_source(
+            density, temperature, mass_fractions)
+    return total
 
 
 @block("energy_exchange")
@@ -1119,7 +1156,7 @@ def require_neutral_kinetics(case):
                          nonequilibrium_states + cold_states + hot_states)
 def test_cv_energy_transfer_matches_plato(case, state, composition):
     require(case, multi_temperature=True, vt=True)
-    require_neutral_kinetics(case)
+    require_generated_ionized_source(case)
     temperature = case.temperature(state)
     mass_fractions = mass_fractions_for(case, composition)
     _, terms = plato_chemistry_vibration_terms(
@@ -1141,7 +1178,7 @@ def test_cv_energy_transfer_matches_plato(case, state, composition):
 def test_vibrational_energy_source_is_plato_tv_source(
         case, state, composition):
     require(case, multi_temperature=True, vt=True)
-    require_neutral_kinetics(case)
+    require_generated_ionized_source(case)
     temperature = case.temperature(state)
     mass_fractions = mass_fractions_for(case, composition)
     total, terms = plato_chemistry_vibration_terms(
@@ -1154,8 +1191,11 @@ def test_vibrational_energy_source_is_plato_tv_source(
     assert actual == pytest.approx(
         gas.get_vt_energy_transfer_source(5e-2, temperature, mass_fractions)
         + gas.get_cv_energy_transfer_source(
-            5e-2, temperature, mass_fractions),
-        rel=1e-15
+            5e-2, temperature, mass_fractions)
+        + electron_terms(case, 5e-2, temperature, mass_fractions),
+        # The ionized source sums its four terms in Plato's row order,
+        # electron terms first, which this sum regroups to round-off
+        rel=1e-14
     )
     assert actual == pytest.approx(
         total, rel=relaxation_time_rtol, abs=1e-9 * np.abs(terms).max()
@@ -1172,9 +1212,10 @@ cv_functions = [
 
 def test_cv_energy_transfer_follows_plato_flag(case):
     generated = [hasattr(case.gas, name) for name in cv_functions]
-    if case.num_temp == 1 or case.spec.is_ionized:
-        # Ionized mixtures wait for bandit's ionized kinetics to match
-        # Plato's, which the CV term carries.
+    if case.num_temp == 1 or (
+            case.spec.is_ionized and case.spec.transfer == "TTvTe"):
+        # The CV term carries the production rates, whose electron
+        # kinetics bandit generates for ionized TTv only.
         assert not any(generated)
     else:
         assert generated == [case.oracle.cv_active] * len(cv_functions)
@@ -1184,7 +1225,7 @@ def test_cv_energy_transfer_follows_plato_flag(case):
 @pytest.mark.parametrize("state", nonequilibrium_states + cold_states)
 def test_sources_from_given_production_rates_match(case, state):
     require(case, multi_temperature=True, vt=True)
-    require_neutral_kinetics(case)
+    require_generated_ionized_source(case)
     gas = case.gas
     temperature = case.temperature(state)
     mass_fractions = mass_fractions_for(case, "dissociated")
@@ -1265,12 +1306,14 @@ def test_batched_vibrational_source_matches_plato_pointwise(case):
     production = gas.get_net_production_rates(
         density, temperature, mass_fractions
     ) * gas.molecular_weights[:, None]
+    heavy = heavy_species(case)
     vibrational_source = gas.get_vt_energy_transfer_source(
         density, temperature, mass_fractions
     ) + np.sum(
-        production * gas.get_nasa_polynomial_vibrational_energy(temperature),
+        production[heavy]
+        * gas.get_nasa_polynomial_vibrational_energy(temperature)[heavy],
         axis=0
-    )
+    ) + electron_terms(case, density, temperature, mass_fractions)
     np.testing.assert_allclose(
         vibrational_source, expected[num_species + 1],
         rtol=relaxation_time_rtol
