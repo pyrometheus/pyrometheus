@@ -603,3 +603,230 @@ def vt_energy_transfer_expr(
     )
 
 # }}}
+
+
+# {{{ Electron-heavy translational energy transfer (TE)
+
+# Plato's constants (utils_constants.F90:58-71) and the factors it forms
+# from them: the Debye length (general_mixture.F90:78), the closest impact
+# parameter of charged pairs and the lower bound of the reduced
+# temperature of the shielded Coulomb fits
+# (transport_utils_coll_int_sc.F90:56-67), and the electron thermal speed
+# (transport_function.F90:170).
+_plato_pi = float(np.arccos(-1.0))
+_plato_electron_mass = 9.1093837015e-31
+_plato_elementary_charge = 1.602176634e-19
+_plato_vacuum_permittivity = 8.8541878128e-12
+_debye_length_factor = (
+    (_plato_vacuum_permittivity * _boltzmann)
+    / (_plato_elementary_charge * _plato_elementary_charge)
+)
+_impact_parameter_factor = (
+    _plato_elementary_charge * _plato_elementary_charge
+    / (8.0 * _plato_pi * _plato_vacuum_permittivity * _boltzmann)
+)
+_reduced_temperature_minimum = 0.1
+_electron_ion_q11_fit = (
+    -1.67070199e-4, 4.87662165e-3, -6.34929831e-2, 5.49816993e-1,
+    -7.91157696e-1,
+)
+_electron_thermal_speed_factor = (8.0 / 3.0) * np.sqrt(
+    (8.0 * _boltzmann) / (_plato_pi * _plato_electron_mass)
+)
+
+mixture_molecular_weight = p.Variable("mixture_molecular_weight")
+mole_fractions = p.Variable("mole_fractions")
+tolerant_sum_inverse = p.Variable("tolerant_sum_inverse")
+tolerant_mole_fractions = p.Variable("tolerant_mole_fractions")
+number_density = p.Variable("number_density")
+electron_neutral_q11 = p.Variable("electron_neutral_q11")
+debye_length = p.Variable("debye_length")
+reduced_temperature = p.Variable("reduced_temperature")
+log_reduced_temperature = p.Variable("log_reduced_temperature")
+electron_ion_q11 = p.Variable("electron_ion_q11")
+relaxation_frequency = p.Variable("relaxation_frequency")
+
+
+@dataclass
+class ElectronHeavyEnergyTransfer:
+    """The elastic energy transfer between free electrons and heavy
+    particles, ``3/2 kB ne (Th - Te) nu_eh``, as Plato forms it
+    (transfer_te.F90:57-77, transport_function.F90:153-229), in stages
+    that generated code evaluates in field order. Each stage is written
+    in the staged values before it, ``density``, ``mass_fractions``,
+    ``pressure`` and ``temperature``.
+
+    .. attribute:: table_minimum, table_maximum, table_inverse_step
+
+        The range of Plato's electron-neutral table and the inverse of
+        its node spacing [K, 1/K].
+
+    .. attribute:: electron_neutral_q11
+
+        Per electron-neutral interaction, Q(1,1) [m^2] at the nodes,
+        read linearly at the electron temperature clamped to the table.
+    """
+    electron_temperature: p.ExpressionNode
+    table_minimum: float
+    table_maximum: float
+    table_inverse_step: float
+    electron_neutral_q11_table: List[List[float]]
+    mixture_molecular_weight: p.ExpressionNode
+    mole_fractions: List[p.ExpressionNode]
+    tolerant_sum_inverse: p.ExpressionNode
+    tolerant_mole_fractions: List[p.ExpressionNode]
+    number_density: p.ExpressionNode
+    debye_length: p.ExpressionNode
+    reduced_temperature: p.ExpressionNode
+    log_reduced_temperature: p.ExpressionNode
+    electron_ion_q11: p.ExpressionNode
+    relaxation_frequency: p.ExpressionNode
+    source: p.ExpressionNode
+
+    @property
+    def num_electron_neutral(self):
+        return len(self.electron_neutral_q11_table)
+
+    @property
+    def num_table_nodes(self):
+        return len(self.electron_neutral_q11_table[0])
+
+    @property
+    def table_step(self):
+        return 1.0 / self.table_inverse_step
+
+
+def _composition_stages(molecular_weights, electron_index,
+                        mole_fraction_tolerance, th, te):
+    """:returns: The mixture molecular weight, the mole fractions, the
+    inverse sum and the mole fractions with the tolerance, and the number
+    density, in the stages of :class:`ElectronHeavyEnergyTransfer`.
+    """
+    mass_fractions = p.Variable("mass_fractions")
+    species = range(len(molecular_weights))
+    weight = 1 / np.sum([
+        mass_fractions[c] / molecular_weights[c] for c in species])
+    fractions = [
+        mass_fractions[c] * (mixture_molecular_weight / molecular_weights[c])
+        for c in species
+    ]
+    tolerant_sum = 1 / np.sum([
+        mole_fractions[c] + mole_fraction_tolerance for c in species])
+    tolerant = [
+        (mole_fractions[c] + mole_fraction_tolerance) * tolerant_sum_inverse
+        for c in species
+    ]
+    density_of_particles = p.Variable("pressure") / (
+        _boltzmann * th
+        * (1.0 + mole_fractions[electron_index] * (te / th - 1.0))
+    )
+    return weight, fractions, tolerant_sum, tolerant, density_of_particles
+
+
+def _coulomb_stages(electron_index, electron_ion_species, th, te):
+    """:returns: The Debye length, the reduced temperature and the
+    shielded Coulomb Q(1,1) of an electron and a singly charged cation,
+    in the stages of :class:`ElectronHeavyEnergyTransfer`.
+    """
+    # charge_comp_ueS of a singly charged cation is 1 (get_Ds_2)
+    ion_sum = np.sum([tolerant_mole_fractions[c] * 1.0
+                      for c in electron_ion_species])
+    unbounded_debye = p.Variable("sqrt")(
+        _debye_length_factor / (
+            number_density
+            * (tolerant_mole_fractions[electron_index] / te + ion_sum / th)
+        )
+    )
+    electron_parameter = 1.0 * (_impact_parameter_factor / te)
+    heavy_parameter = _impact_parameter_factor / th
+    debye_cap = 10000.0 * (electron_parameter + heavy_parameter)
+    shielded = p.If(
+        p.Comparison(debye_cap, "<", unbounded_debye),
+        debye_cap, unbounded_debye)
+    unbounded_reduced = debye_length / (2.0 * electron_parameter)
+    reduced = p.If(
+        p.Comparison(unbounded_reduced, "<", _reduced_temperature_minimum),
+        _reduced_temperature_minimum, unbounded_reduced)
+    # The powers as Plato forms them: l2 = l1 l1, l3 = l2 l1, l4 = l3 l1
+    l1 = log_reduced_temperature
+    l2 = p.Product((l1, l1))
+    l3 = p.Product((l1, l1, l1))
+    l4 = p.Product((l1, l1, l1, l1))
+    a = _electron_ion_q11_fit
+    coulomb = (
+        (_plato_pi * debye_length * debye_length)
+        / (reduced_temperature * reduced_temperature)
+    ) * exp(a[0] * l4 + a[1] * l3 + a[2] * l2 + a[3] * l1 + a[4])
+    return shielded, reduced, coulomb
+
+
+def make_electron_heavy_energy_transfer(
+        molecular_weights: np.ndarray,
+        component_masses: List[float],
+        electron_index: int,
+        electron_neutral_species: List[int],
+        electron_ion_species: List[int],
+        mole_fraction_tolerance: float,
+        heavy_temperature: p.ExpressionNode,
+        electron_temperature: p.ExpressionNode,
+        table: Dict) -> ElectronHeavyEnergyTransfer:
+    """:returns: Plato's TE term for singly charged cations (``Zh_max``
+    of 1), with its operation order: the mole fractions of
+    get_comp_mole_fractions_from_dens (thermo_query.F90:465-496), the
+    tolerance of comp_tol (utils_fun.F90:114-141), the number density of
+    get_nb_density (thermo_query.F90:104-114), the Debye length of
+    get_Ds_2 (transport_function.F90:123-147), eI_Q11 for charge 1
+    (transport_utils_coll_int_sc.F90:118-160) and
+    get_electron_heavy_relax_freq (transport_function.F90:153-229).
+
+    :arg component_masses: Plato's ``mass_comp`` [kg], which the
+        relaxation frequency divides by.
+    """
+    th, te = heavy_temperature, electron_temperature
+    weight, fractions, tolerant_sum, tolerant, density_of_particles = (
+        _composition_stages(molecular_weights, electron_index,
+                            mole_fraction_tolerance, th, te))
+    shielded, reduced, coulomb = _coulomb_stages(
+        electron_index, electron_ion_species, th, te)
+    neutral_terms = [
+        electron_neutral_q11[k]
+        * (number_density * mole_fractions[c]) / component_masses[c]
+        for k, c in enumerate(electron_neutral_species)
+    ]
+    ion_terms = [
+        (number_density * mole_fractions[c] / component_masses[c])
+        * electron_ion_q11
+        for c in electron_ion_species
+    ]
+    frequency = (
+        _plato_electron_mass
+        * (_electron_thermal_speed_factor * p.Variable("sqrt")(te))
+        * np.sum(neutral_terms + ion_terms)
+    )
+    source = (
+        1.5 * _boltzmann
+        * (number_density * mole_fractions[electron_index])
+        * (th - te) * relaxation_frequency
+    )
+    return ElectronHeavyEnergyTransfer(
+        electron_temperature=te,
+        table_minimum=float(table["table_minimum"]),
+        table_maximum=float(table["table_maximum"]),
+        table_inverse_step=float(table["table_inverse_step"]),
+        electron_neutral_q11_table=[
+            list(map(float, column))
+            for column in table["electron_neutral_q11"]],
+        mixture_molecular_weight=weight,
+        mole_fractions=fractions,
+        tolerant_sum_inverse=tolerant_sum,
+        tolerant_mole_fractions=tolerant,
+        number_density=density_of_particles,
+        debye_length=shielded,
+        reduced_temperature=reduced,
+        log_reduced_temperature=log(reduced_temperature),
+        electron_ion_q11=coulomb,
+        relaxation_frequency=frequency,
+        source=source,
+    )
+
+# }}}

@@ -79,6 +79,21 @@ class BaseMechanism:
     # equation, in the staged ``net_production_rates`` and
     # ``vibronic_energies``; None when the mechanism has no CV term.
     cv_energy_transfer_expr: p.ExpressionNode = None
+    # Every species' Gibbs energy over RT at the electron temperature, in
+    # the staged ``electron_gibbs_rt``, which the equilibrium constants of
+    # electron-temperature reactions read; None when none does.
+    electron_gibbs_rt_exprs: np.ndarray = None
+    # The energy that electron-impact reactions take from the electrons,
+    # in terms of the staged rates of progress ``r_net``; None when the
+    # mechanism has no such term.
+    electron_impact_energy_expr: p.ExpressionNode = None
+    # The electron-heavy translational energy transfer (TE), as a
+    # :class:`chem_expr.kinetics.ElectronHeavyEnergyTransfer`; None when
+    # the mechanism has no such term.
+    electron_heavy_energy_transfer: object = None
+    # The species charges in units of the elementary charge; None for a
+    # mechanism without charged species.
+    species_charges: np.ndarray = None
 
     # Composing the full chemistry graph and differentiating it (see
     # make_species_production_rate_jacobian) gets slower than the staged
@@ -589,6 +604,12 @@ class BaseMechanism:
             gibbs_rt[i]: self.species_nasa_thermo_polynomials[i].gibbs_poly.expr
             for i in range(self.num_species)
         }
+        if self.electron_gibbs_rt_exprs is not None:
+            electron_gibbs_rt = p.Variable("electron_gibbs_rt")
+            gibbs_subst.update({
+                electron_gibbs_rt[i]: self.electron_gibbs_rt_exprs[i]
+                for i in range(self.num_species)
+            })
         # Pressure-dependent coefficients are themselves staged, so
         # they must be fully resolved before standing in for k_fwd --
         # substitute() is a single pass and would otherwise leave the
@@ -675,6 +696,14 @@ class BaseMechanism:
             [density] + temperature_vars
             + [mass_fractions[k] for k in range(self.num_species)]
         )
+
+    @property
+    def has_electron_energy_terms(self) -> bool:
+        """:returns: Whether the vibrational energy source carries electron
+        terms (electron-impact reaction energy or TE) besides VT and CV.
+        """
+        return (self.electron_impact_energy_expr is not None
+                or self.electron_heavy_energy_transfer is not None)
 
     def make_species_production_rate_jacobian(self):
         """Compose the full species-production-rate graph and

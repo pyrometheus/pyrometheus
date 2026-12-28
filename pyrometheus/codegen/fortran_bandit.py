@@ -1212,6 +1212,16 @@ class FortranBanditCodeGenerator(CodeGenerator):
         if opts is None:
             opts = CodeGenerationOptions()
 
+        if (bandit_mech.electron_gibbs_rt_exprs is not None
+                or bandit_mech.electron_impact_energy_expr is not None
+                or bandit_mech.electron_heavy_energy_transfer is not None):
+            raise NotImplementedError(
+                "Fortran code generation does not cover the electron "
+                "temperature terms of an ionized multi-temperature "
+                "mechanism (equilibrium constants at the electron "
+                "temperature, electron energy terms); generate C++ or "
+                "Python for it")
+
         if opts.directive_offload == "acc":
             gpu_routine_str = """
 #ifdef _CRAYFTN
