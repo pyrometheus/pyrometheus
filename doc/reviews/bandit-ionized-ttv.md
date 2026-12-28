@@ -38,6 +38,14 @@ differences needs a step of 1e-4 (round-off at 1e-6). Two questions: the
 live out-of-fit failures are unmarked, as for air5, and Fortran stops for
 ionized multi-temperature mechanisms on purpose.
 
-## Re-review of the fixes
+## Re-review of the fixes, 4a0bbfa: 0 blockers, 0 majors open
 
-See the section below.
+The correctness reviewer re-reviewed blocker 1 and major 2 on 4a0bbfa
+(range 9447fad..4a0bbfa). Both are resolved: the TE functions hold no `?`,
+the unwrapped header builds with `Sacado::Fad::SFad`, and the new Fad test
+ran (3 passed, no skip). The fix changes no result. Neutral output, and
+one-temperature and TTvTe ionized output, is byte-identical to 9447fad,
+and TE in C++ double and Fad is unchanged to the last digit from Te =
+150 K to 150000 K. The Python change affects a NaN temperature only.
+Minors 3 to 6 and question 8 are resolved as listed above. No new blocker
+or major.
