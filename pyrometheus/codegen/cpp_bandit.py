@@ -57,7 +57,8 @@ def temperature_type(bandit_mech):
 
 def temperature_leading_term(bandit_mech):
     """:returns: The heavy-particle temperature that scales mixture
-    enthalpy and energy.
+    enthalpy and energy when every species' NASA polynomials are
+    evaluated at one temperature.
     """
     return "temperature[0]" if bandit_mech.num_temp > 1 else "temperature"
 
@@ -342,6 +343,7 @@ struct ${name}
             mass_fractions, get_species_specific_heats_cv_r(temperature));
     }
 
+    %if bandit_mech.has_single_thermo_temperature():
     PYRO_HOST_DEVICE
     static ScalarT get_mixture_enthalpy_mass(
         TemperatureT const &temperature, SpeciesT const &mass_fractions)
@@ -359,6 +361,26 @@ struct ${name}
             * get_mass_average_property(
                 mass_fractions, get_species_internal_energies_rt(temperature));
     }
+    %else:
+    // Each species' h/RT and e/RT times the temperature it is evaluated at.
+    PYRO_HOST_DEVICE
+    static ScalarT get_mixture_enthalpy_mass(
+        TemperatureT const &temperature, SpeciesT const &mass_fractions)
+    {
+        const SpeciesT h_rt = get_species_enthalpies_rt(temperature);
+        return gas_constant * (
+            ${cgm(bandit_mech.mixture_energy_over_gas_constant_expr("h_rt"))});
+    }
+
+    PYRO_HOST_DEVICE
+    static ScalarT get_mixture_internal_energy_mass(
+        TemperatureT const &temperature, SpeciesT const &mass_fractions)
+    {
+        const SpeciesT e_rt = get_species_internal_energies_rt(temperature);
+        return gas_constant * (
+            ${cgm(bandit_mech.mixture_energy_over_gas_constant_expr("e_rt"))});
+    }
+    %endif
 
     %if bandit_mech.num_temp == 1:
     PYRO_HOST_DEVICE

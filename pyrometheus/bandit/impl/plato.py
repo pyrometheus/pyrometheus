@@ -645,19 +645,21 @@ class PlatoMechanism(BaseMechanism):
             return self.electron_temperature
         return super().species_translational_temperature(species_index)
 
+    def species_thermo_temperature(self, species_index: int):
+        """:returns: The electron temperature for the electron, whose
+        NASA polynomials Plato evaluates there, the heavy-particle
+        temperature for every other species.
+        """
+        if (self.num_temp > 1
+                and self.species_names[species_index] == "em"):
+            return self.electron_temperature
+        return super().species_thermo_temperature(species_index)
+
     def make_species_nasa_thermo(self, species_index) -> SpeciesNASAThermo:
-        sp_name = self.species_names[species_index]
         poly_params = self.species_thermo_params(species_index)
-        t_var = (
-            Variable("temperature") if self.num_temp == 1 else
-            (
-                self.electron_temperature if sp_name == "em" else
-                Variable("temperature")[0]
-            )
-        )
         return make_species_nasa_thermo(
             poly_params,
-            t_var
+            self.species_thermo_temperature(species_index)
         )
 
     def make_species_vibrational_thermo(

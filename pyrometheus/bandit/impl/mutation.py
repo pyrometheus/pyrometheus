@@ -348,10 +348,17 @@ class MutationMechanism(BaseMechanism):
             coeffs=coeffs,
         )
 
+    def species_thermo_temperature(self, species_index: int):
+        """:returns: :attr:`thermo_temperature`, at which the NASA
+        polynomials of every species, the electron included, are
+        evaluated.
+        """
+        return self.thermo_temperature
+
     def make_species_nasa_thermo(self, species_index) -> SpeciesNASAThermo:
         return make_species_nasa_thermo(
             self.species_thermo_params(species_index),
-            self.thermo_temperature,
+            self.species_thermo_temperature(species_index),
         )
 
     def make_equilibrium_constant(self, reaction_index):

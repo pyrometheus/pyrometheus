@@ -154,6 +154,54 @@ class BaseMechanism:
             for temperature, members in groups.items()
         )
 
+    def species_thermo_temperature(self, species_index: int):
+        """:returns: The temperature at which the NASA polynomials of the
+            species with index *species_index* are evaluated, so the
+            temperature that turns its ``h/RT`` and ``e/RT`` into
+            energies: the heavy-particle temperature, unless an adapter
+            evaluates the electron at its own.
+        """
+        return self.heavy_temperature
+
+    def _thermo_temperature_groups(self):
+        """:returns: A dict from each species thermo temperature to the
+            indices of the species evaluated at it, in species order.
+        """
+        groups = {}
+        for species_index in range(self.num_species):
+            groups.setdefault(
+                self.species_thermo_temperature(species_index), []
+            ).append(species_index)
+        return groups
+
+    def has_single_thermo_temperature(self) -> bool:
+        """:returns: Whether every species' NASA polynomials are evaluated
+            at one temperature, so that mixture enthalpy and energy are
+            that temperature times a mass average of ``h/RT``, ``e/RT``.
+        """
+        return len(self._thermo_temperature_groups()) == 1
+
+    def mixture_energy_over_gas_constant_expr(self, species_rt_name):
+        """:returns: :math:`\\sum_k Y_k T_k x_k / W_k`, with :math:`x_k`
+            the entries of the variable *species_rt_name* (``h/RT`` or
+            ``e/RT`` of each species) and :math:`T_k` the temperature they
+            are evaluated at. Times the gas constant it gives the mixture
+            enthalpy or energy per unit mass. Species are grouped by
+            temperature, as in :attr:`pressure_over_density_expr`.
+        """
+        mass_fractions = p.Variable("mass_fractions")
+        species_rt = p.Variable(species_rt_name)
+        return sum(
+            temperature * sum(
+                mass_fractions[species_index]
+                * (1 / self.molecular_weights[species_index])
+                * species_rt[species_index]
+                for species_index in members
+            )
+            for temperature, members
+            in self._thermo_temperature_groups().items()
+        )
+
     def _temperature_components(self):
         """:returns: Each temperature as the generated code reads it."""
         if self.num_temp == 1:

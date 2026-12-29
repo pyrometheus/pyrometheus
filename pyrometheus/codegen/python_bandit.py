@@ -66,7 +66,8 @@ def str_np(ary):
 
 def temperature_leading_term(bandit_mech):
     """Return the temperature that scales mixture-averaged enthalpy and
-    energy: the translational temperature for multi-temperature
+    energy when every species' NASA polynomials are evaluated at one
+    temperature: the translational temperature for multi-temperature
     mechanisms, or the single temperature otherwise.
     """
     return "temperature[0]" if bandit_mech.num_temp > 1 else "temperature"
@@ -188,6 +189,7 @@ class Thermochemistry:
         return self.gas_constant * self.get_mass_average_property(
             mass_fractions, cv_r)
 
+    %if bandit_mech.has_single_thermo_temperature():
     def get_mixture_enthalpy_mass(self, temperature, mass_fractions):
         h_rt = self.get_species_enthalpies_rt(temperature)
         return self.gas_constant * ${temperature_leading_term(bandit_mech)} <%
@@ -197,6 +199,19 @@ class Thermochemistry:
         e_rt = self.get_species_internal_energies_rt(temperature)
         return self.gas_constant * ${temperature_leading_term(bandit_mech)} <%
             %>* self.get_mass_average_property(mass_fractions, e_rt)
+    %else:
+    def get_mixture_enthalpy_mass(self, temperature, mass_fractions):
+        # each species' h/RT times the temperature it is evaluated at
+        h_rt = self.get_species_enthalpies_rt(temperature)
+        return self.gas_constant * (
+            ${cgm(bandit_mech.mixture_energy_over_gas_constant_expr("h_rt"))})
+
+    def get_mixture_internal_energy_mass(self, temperature, mass_fractions):
+        # each species' e/RT times the temperature it is evaluated at
+        e_rt = self.get_species_internal_energies_rt(temperature)
+        return self.gas_constant * (
+            ${cgm(bandit_mech.mixture_energy_over_gas_constant_expr("e_rt"))})
+    %endif
 
     %if bandit_mech.num_temp == 1:
     def get_temperature(self, enthalpy_or_energy, t_guess, mass_fractions,
