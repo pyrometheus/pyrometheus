@@ -569,6 +569,56 @@ def test_temperature_inversion_recovers_plato_state(
         target, 1000.0, mass_fractions, do_energy
     ) == pytest.approx(temperature, rel=1e-9)
 
+
+def species_sum_of_mixture_energies(case, temperature, mass_fractions):
+    """Return the mixture enthalpy and energy per unit mass summed species
+    by species from their NASA polynomials, each species with all
+    temperatures set to its own: the electron's (the last one, as Plato
+    orders them), Th for the rest. This is the meaning of the
+    single-temperature mixture functions, not the two-temperature energy
+    that splits a heavy species between Th and Tv.
+    """
+    gas = case.gas
+    enthalpy = 0.0
+    energy = 0.0
+    for species_index in range(case.mech.num_species):
+        own = (temperature[-1]
+               if species_class(case, species_index) == "electron"
+               else temperature[0])
+        uniform = np.full(case.num_temp, own)
+        specific_gas_constant = (
+            gas.gas_constant / gas.molecular_weights[species_index]
+        )
+        weight = mass_fractions[species_index] * specific_gas_constant * own
+        enthalpy += weight * gas.get_species_enthalpies_rt(uniform)[
+            species_index]
+        energy += weight * gas.get_species_internal_energies_rt(uniform)[
+            species_index]
+    return enthalpy, energy
+
+
+@block("thermo")
+@pytest.mark.parametrize("state", states)
+@pytest.mark.parametrize("composition", ["dissociated", "ionized"])
+def test_mixture_energies_sum_species_at_their_own_temperatures(
+        case, state, composition):
+    # The electron's NASA polynomials are evaluated at its own temperature,
+    # so its h/RT and e/RT must be scaled by that temperature, not Th.
+    # The reference is bandit's species h/RT and e/RT, which the species
+    # tests above check against Plato.
+    require(case, multi_temperature=True)
+    temperature = case.temperature(state)
+    mass_fractions = mass_fractions_for(case, composition)
+    enthalpy, energy = species_sum_of_mixture_energies(
+        case, temperature, mass_fractions
+    )
+    assert case.gas.get_mixture_enthalpy_mass(
+        temperature, mass_fractions
+    ) == pytest.approx(enthalpy, rel=1e-13)
+    assert case.gas.get_mixture_internal_energy_mass(
+        temperature, mass_fractions
+    ) == pytest.approx(energy, rel=1e-13)
+
 # }}}
 
 

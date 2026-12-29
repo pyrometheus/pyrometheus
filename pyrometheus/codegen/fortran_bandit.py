@@ -480,8 +480,14 @@ contains
         ${real_type}, dimension(${bandit_mech.num_species}) :: h0_rt
 
         call get_species_enthalpies_rt(temperature, h0_rt)
+        %if bandit_mech.has_single_thermo_temperature():
         call get_mass_averaged_property(mass_fractions, h0_rt, h_mix)
         h_mix = h_mix * gas_constant * ${temperature_leading_term(bandit_mech)}
+        %else:
+        ! each species' value over RT times the temperature it is evaluated at
+        h_mix = gas_constant * (${cgm(
+            bandit_mech.mixture_energy_over_gas_constant_expr("h0_rt"))})
+        %endif
 
     end subroutine get_mixture_enthalpy_mass
 
@@ -497,8 +503,14 @@ contains
         ${real_type}, dimension(${bandit_mech.num_species}) :: e0_rt
 
         call get_species_internal_energies_rt(temperature, e0_rt)
+        %if bandit_mech.has_single_thermo_temperature():
         call get_mass_averaged_property(mass_fractions, e0_rt, e_mix)
         e_mix = e_mix * gas_constant * ${temperature_leading_term(bandit_mech)}
+        %else:
+        ! each species' value over RT times the temperature it is evaluated at
+        e_mix = gas_constant * (${cgm(
+            bandit_mech.mixture_energy_over_gas_constant_expr("e0_rt"))})
+        %endif
 
     end subroutine get_mixture_energy_mass
 
