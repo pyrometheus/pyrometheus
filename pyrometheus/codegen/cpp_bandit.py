@@ -57,7 +57,8 @@ def temperature_type(bandit_mech):
 
 def temperature_leading_term(bandit_mech):
     """:returns: The heavy-particle temperature that scales mixture
-    enthalpy and energy.
+    enthalpy and energy when every species' NASA polynomials are
+    evaluated at one temperature.
     """
     return "temperature[0]" if bandit_mech.num_temp > 1 else "temperature"
 

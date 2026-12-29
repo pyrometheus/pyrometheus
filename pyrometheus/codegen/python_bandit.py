@@ -66,7 +66,8 @@ def str_np(ary):
 
 def temperature_leading_term(bandit_mech):
     """Return the temperature that scales mixture-averaged enthalpy and
-    energy: the translational temperature for multi-temperature
+    energy when every species' NASA polynomials are evaluated at one
+    temperature: the translational temperature for multi-temperature
     mechanisms, or the single temperature otherwise.
     """
     return "temperature[0]" if bandit_mech.num_temp > 1 else "temperature"

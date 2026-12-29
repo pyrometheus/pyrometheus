@@ -146,7 +146,8 @@ def temperature_leading_term(bandit_mech):
     mixture-averaged quantities (enthalpy, energy) that are not already
     fully expressed by per-species polynomials: the heavy-particle/
     translational temperature for multi-temperature mechanisms, or the
-    single temperature otherwise.
+    single temperature otherwise. Mixture enthalpy and energy use it only
+    when every species' NASA polynomials are evaluated at one temperature.
     """
     return "temperature(1)" if bandit_mech.num_temp > 1 else "temperature"
 

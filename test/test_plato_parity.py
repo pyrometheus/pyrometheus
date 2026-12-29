@@ -573,10 +573,11 @@ def test_temperature_inversion_recovers_plato_state(
 def species_sum_of_mixture_energies(case, temperature, mass_fractions):
     """Return the mixture enthalpy and energy per unit mass summed species
     by species from their NASA polynomials, each species with all
-    temperatures set to its own: the electron's (the last one, as Plato
-    orders them), Th for the rest. This is the meaning of the
-    single-temperature mixture functions, not the two-temperature energy
-    that splits a heavy species between Th and Tv.
+    temperatures set to its own: the electron temperature (the last
+    temperature, as Plato orders them) for the electron, Th for the rest.
+    This is the meaning of the single-temperature mixture functions, not
+    the two-temperature energy that splits a heavy species between Th and
+    Tv.
     """
     gas = case.gas
     enthalpy = 0.0
