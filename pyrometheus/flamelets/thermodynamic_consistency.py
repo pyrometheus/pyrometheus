@@ -105,6 +105,31 @@ class CompressibleEOS:
 
         current[keys[-1]] = option_val
 
+    def _residual_scale(self):
+        """Constant residual scales ``(rho_ref, e_ref)`` from
+        ``config["eos"]["residual_scale"]`` (default ``(1, 1)``, the raw
+        dimensional residual). The scaled residual is
+        ``((rho_hat - density_sim) / rho_ref, (e_hat - energy_sim) / e_ref)``.
+        For a square, nonsingular 2x2 Jacobian the Gauss--Newton step does
+        not depend on these scales; they set the reported residual norm."""
+        s = self.config["eos"].get("residual_scale")
+        return jnp.ones(2) if s is None else jnp.asarray(s, dtype=jnp.float64)
+
+    def _param_scale(self):
+        """Constant parameter scales ``(p_ref, h_ref)`` from
+        ``config["eos"]["param_scale"]`` (default ``(1, 1)``). The stopping
+        test is ``|| (dp / p_ref, dh_ox / h_ref) ||_2 < config["eos"]["tol"]``:
+        only the two independent updates enter (``h_fu`` mirrors ``h_ox``)."""
+        s = self.config["eos"].get("param_scale")
+        return jnp.ones(2) if s is None else jnp.asarray(s, dtype=jnp.float64)
+
+    def _step_norm(self, update):
+        """Scaled norm of the independent update ``(dp, dh_ox)``."""
+        return jnp.linalg.norm(update[:2] / self._param_scale())
+
+    def _scaled_residual(self, residual):
+        return residual / self._residual_scale()
+
     def _solve_adjoint(self, adj_ops, adj_rhs):
         """Solve the discrete adjoint and return the boundary-enthalpy traces.
 
@@ -577,9 +602,11 @@ class CompressibleEOS:
             energy - energy_sim
         ))
 
+        rs = self._residual_scale()
+        gs = grad_matrix / rs[:, None]
         v = jnp.linalg.solve(
-            grad_matrix.T @ grad_matrix,
-            -grad_matrix.T @ residual
+            gs.T @ gs,
+            -gs.T @ (residual / rs)
         )
         update = jnp.array([v[0], v[1], v[1]])
         return state, temp, update, residual
@@ -714,9 +741,11 @@ class CompressibleEOS:
             energy - energy_sim
         ))
 
+        rs = self._residual_scale()
+        gs = grad_matrix / rs[:, None]
         v = jnp.linalg.solve(
-            grad_matrix.T @ grad_matrix,
-            -grad_matrix.T @ residual
+            gs.T @ gs,
+            -gs.T @ (residual / rs)
         )
         update = jnp.array([v[0], v[1], v[1]])
         return state, temp, update, residual, newton_success
@@ -1005,7 +1034,8 @@ class CompressibleEOS:
         :meth:`_picard_update` (selected by
         ``config["eos"]["update_method"]``), applying a damped update
         ``params + a * v`` with ``a = config["eos"]["update_size"]``.
-        Stops when ``|v|`` falls below ``config["eos"]["tol"]`` or
+        Stops when the scaled step ``|| (dp / p_ref, dh_ox / h_ref) ||``
+        (:meth:`_step_norm`) falls below ``config["eos"]["tol"]`` or
         when ``config["eos"]["maxiter"]`` iterations have been
         performed.
 
@@ -1071,8 +1101,8 @@ class CompressibleEOS:
                 state
             )
             v.block_until_ready()
-            cost_val = jnp.linalg.norm(res)**2
-            delta = jnp.linalg.norm(v)
+            cost_val = jnp.linalg.norm(self._scaled_residual(res))**2
+            delta = self._step_norm(v)
             if self.config["verbosity"]:
                 print(f"EOS iteration {it}: "
                       f"time: {(time.time()-t_iter):.4e} s"
@@ -1181,6 +1211,11 @@ class CompressibleEOS:
             - ``"density"``, ``"energy"``: reconstructed (Favre) density
               ``1 / <R T / p>`` and internal energy ``<h - R T>``
             - ``"enthalpy"``, ``"temperature"``: PDF-weighted ``h``, ``T``
+            - ``"residual"``: ``(maxiter, 2)`` scaled residual components
+              (see :meth:`_residual_scale`)
+
+        ``residual_hist`` holds the squared norm of the scaled residual;
+        the loop stops on :meth:`_step_norm`.
         """
         return self._consistency_loop_traceable(
             density_sim, energy_sim, params, mixture_fraction_pdf,
@@ -1224,10 +1259,11 @@ class CompressibleEOS:
                 density_sim, energy_sim, params, mixture_fraction_pdf,
                 diss_rate, viscous_diss, temp, state
             )
-            new_delta = jnp.linalg.norm(update)
+            new_delta = self._step_norm(update)
             new_converged = new_delta < tol
             new_params = params + a * update
-            cost_val = jnp.linalg.norm(residual) ** 2
+            res_scaled = self._scaled_residual(residual)
+            cost_val = jnp.linalg.norm(res_scaled) ** 2
 
             rt = gov_eqns.compressible_eos_rt(
                 _state_to_array(state_new), temp_new, params[0]
@@ -1246,6 +1282,7 @@ class CompressibleEOS:
                 "temperature": history["temperature"].at[it].set(
                     jnp.sum(temp_new * mixture_fraction_pdf)
                 ),
+                "residual": history["residual"].at[it].set(res_scaled),
             }
 
             return (
@@ -1262,6 +1299,7 @@ class CompressibleEOS:
             "energy": jnp.full(maxiter, jnp.nan),
             "enthalpy": jnp.full(maxiter, jnp.nan),
             "temperature": jnp.full(maxiter, jnp.nan),
+            "residual": jnp.full((maxiter, 2), jnp.nan),
         }
         carry_init = (
             state_guess, temp_guess, params,
